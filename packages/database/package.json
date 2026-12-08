@@ -1,0 +1,17 @@
+{
+  "name": "@trace/database",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "generate": "prisma generate",
+    "migrate": "prisma migrate deploy"
+  },
+  "dependencies": {
+    "@prisma/client": "~6.19.0"
+  },
+  "exports": "./src/index.ts",
+  "devDependencies": {
+    "prisma": "~6.19.0"
+  }
+}

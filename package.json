@@ -1,0 +1,33 @@
+{
+  "name": "trace",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@9.12.0",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "scripts": {
+    "dev": "dotenv -e .env -- turbo run dev",
+    "build": "turbo run build",
+    "lint": "eslint . --max-warnings 0",
+    "typecheck": "turbo run typecheck && tsc -p tests/tsconfig.json",
+    "test": "vitest run",
+    "test:integration": "dotenv -e .env -- vitest run --config tests/integration/vitest.config.ts",
+    "job:smoke": "dotenv -e .env -- pnpm --filter @trace/worker smoke",
+    "db:generate": "pnpm --filter @trace/database generate",
+    "db:migrate": "dotenv -e .env -- pnpm --filter @trace/database migrate",
+    "postinstall": "pnpm db:generate"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.0",
+    "eslint": "^9.39.0",
+    "typescript-eslint": "^8.46.0",
+    "typescript": "~5.9.3",
+    "vitest": "^3.2.4",
+    "turbo": "^2.6.0",
+    "dotenv-cli": "^8.0.0",
+    "@types/node": "^22.0.0",
+    "@trace/database": "workspace:*",
+    "@trace/shared": "workspace:*"
+  }
+}

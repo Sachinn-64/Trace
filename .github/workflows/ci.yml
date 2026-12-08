@@ -1,0 +1,31 @@
+name: Foundation
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: cp .env.example .env
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint && pnpm typecheck && pnpm test && pnpm build
+      - run: docker compose up -d --wait && pnpm db:migrate
+      - name: Verify running applications
+        run: |
+          pnpm exec dotenv -e .env -- pnpm --filter @trace/api start &
+          pnpm exec dotenv -e .env -- pnpm --filter @trace/worker start &
+          pnpm exec dotenv -e .env -- pnpm --filter @trace/web start &
+          curl -fsS --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:4000/ready
+          curl -fsS --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/ -o /dev/null
+          pnpm test:integration
+          pnpm job:smoke
+      - if: always()
+        run: docker compose down

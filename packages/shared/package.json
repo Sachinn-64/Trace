@@ -1,0 +1,20 @@
+{
+  "name": "@trace/shared",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "bullmq": "^5.65.0",
+    "ioredis": "^5.8.2",
+    "pino": "^9.14.0",
+    "zod": "^4.1.0"
+  },
+  "exports": {
+    "./config": "./src/config.ts",
+    "./runtime": "./src/runtime.ts",
+    "./queue": "./src/queue.ts",
+    "./status": "./src/status.ts"
+  }
+}

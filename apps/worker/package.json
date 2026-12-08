@@ -1,0 +1,17 @@
+{
+  "name": "@trace/worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "dev": "tsx watch --exclude '**/node_modules/**' --exclude '../../node_modules/**' src/main.ts",
+    "start": "tsx src/main.ts",
+    "smoke": "tsx src/smoke.ts"
+  },
+  "dependencies": {
+    "@trace/database": "workspace:*",
+    "@trace/shared": "workspace:*",
+    "tsx": "^4.20.0",
+    "bullmq": "^5.65.0"
+  }
+}

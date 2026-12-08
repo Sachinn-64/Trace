@@ -1,0 +1,31 @@
+@import "tailwindcss";
+
+:root { color-scheme: light; --ink: #202322; --muted: #626967; --line: #dfe3df; }
+* { box-sizing: border-box; }
+body { margin: 0; color: var(--ink); background: #fafbf9; font-family: var(--font-geist-sans), sans-serif; }
+.shell { width: min(880px, calc(100% - 48px)); margin: 0 auto; }
+header { background: #fff; border-bottom: 1px solid var(--line); }
+.mast, .brand, .heading, .summary, .services li, button, .badge { display: flex; align-items: center; }
+.mast { min-height: 66px; gap: 18px; }
+.brand { gap: 10px; font-size: 22px; font-weight: 650; letter-spacing: -1.2px; }
+.mark { display: flex; align-items: end; gap: 2px; transform: skew(-18deg); }
+.mark i { display: block; width: 4px; height: 11px; background: var(--ink); }
+.mark i:nth-child(2) { height: 17px; } .mark i:nth-child(3) { height: 23px; }
+p, footer { color: var(--muted); }
+p, button { font-size: 14px; }
+main { padding: 76px 0 32px; } .heading { justify-content: space-between; gap: 12px; }
+.badge, footer { font-family: var(--font-geist-mono), monospace; }
+h1 { margin: 0; font-weight: 550; font-size: clamp(36px, 6vw, 56px); letter-spacing: -.065em; line-height: 1.12; }
+button { cursor: pointer; gap: 8px; padding: 7px 13px; border-radius: 7px; background: white; border: 1px solid #cdd2ce; }
+button:hover { background: #f0f3ef; } button:focus-visible { outline: 3px solid #3a745a; outline-offset: 3px; }
+.summary { margin: 35px 0 43px; gap: 18px; padding: 25px; background: #f0f3ef; border: 1px solid var(--line); border-radius: 12px; }
+h2 { font-weight: 550; font-size: 20px; letter-spacing: -.04em; } p { margin: 4px 0 0; }
+.indicator { display: grid; place-items: center; width: 44px; height: 44px; border: 1px solid #cad3cb; border-radius: 50%; background: #fff; flex-shrink: 0; }
+.indicator i, .badge i { display: inline-block; width: 7px; height: 7px; border-radius: 100%; background: currentColor; }
+.indicator i { width: 13px; height: 13px; outline: 4px solid #e6eae6; }
+.up { color: #266744; } .down { color: #9b3530; } .unknown { color: #626764; }
+.services ul { list-style: none; margin: 16px 0 0; padding: 0 24px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.services li { justify-content: space-between; padding: 19px 0; gap: 12px; }
+.services li + li { border-top: 1px solid var(--line); } h3 { font-size: 15px; font-weight: 600; }
+.badge { font-size: 12px; gap: 8px; } footer { font-size: 11px; margin-top: 18px; text-align: right; }
+@media (max-width: 560px) { .shell { width: calc(100% - 32px); } main { padding-top: 44px; } .summary, .services ul { padding-left: 15px; padding-right: 15px; } .badge { font-size: 11px; } }
