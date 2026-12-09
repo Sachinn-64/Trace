@@ -11,7 +11,7 @@ export async function claimPublication(db: Database) {
         status: 'ACTIVE', OR: [{ rateLimitedUntil: null }, { rateLimitedUntil: { lte: now } }],
       } } } } },
       orderBy: { availableAt: 'asc' },
-      include: { review: { include: { pullRequest: { include: { repository: true } },
+      include: { review: { include: { index: { select: { comparison: true } }, pullRequest: { include: { repository: true } },
         analysis: { include: { findings: { orderBy: { id: 'asc' } } } } } } },
     })
     if (!row) return null
@@ -21,7 +21,7 @@ export async function claimPublication(db: Database) {
     },
       data: { status: 'SENDING', availableAt: new Date(Date.now() + 90000), lease, attempts: { increment: 1 } } })
     if (!claimed.count) return null
-    return { id: row.id, lease, attempt: row.attempts + 1, intent: row.intent, job: message(row.review),
+    return { id: row.id, lease, attempt: row.attempts + 1, intent: row.intent, job: message(row.review), comparison: row.review.index?.comparison,
       stage: row.remoteReviewId ? 'check' as const : 'review' as const, analysis: row.review.analysis! }
   })
 }

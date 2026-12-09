@@ -1,4 +1,5 @@
-import { githubSnapshot } from '@trace/github/snapshot'
+import type { Comparison } from '@trace/shared/comparison'
+import { githubSnapshot, githubMergeBase } from '@trace/github/snapshot'
 import { indexRevision } from './index-revision.js'
 import { githubPublisher } from '@trace/github/publication'
 import { startPublisher } from './publication.js'
@@ -23,7 +24,8 @@ async function loadGitHub() {
     const pem = await readFile(env.GITHUB_PRIVATE_KEY_PATH, 'utf8')
     if (createPrivateKey(pem).asymmetricKeyType !== 'rsa') throw new Error()
     return { read: githubReader(env.GITHUB_APP_ID, pem),
-      snapshot: env.REPOSITORY_INDEX === 'on' ? githubSnapshot(env.GITHUB_APP_ID, pem) : null,
+      mergeBase: env.REPOSITORY_INDEX === 'compare' ? githubMergeBase(env.GITHUB_APP_ID, pem) : undefined,
+      snapshot: env.REPOSITORY_INDEX !== 'off' ? githubSnapshot(env.GITHUB_APP_ID, pem) : null,
       publish: env.REVIEW_DELIVERY === 'publish' ? githubPublisher(env.GITHUB_APP_ID, pem) : null }
   } catch {
     throw new Error('Invalid GitHub App private key')
@@ -46,11 +48,11 @@ const limits = {
     input: env.REVIEW_INPUT_USD_PER_MTOK, output: env.REVIEW_OUTPUT_USD_PER_MTOK, maxCost: env.REVIEW_MAX_COST_USD,
   } : undefined,
 }
-const analyze = provider ? (diff: string | undefined, reserve: () => Promise<boolean>, active: () => Promise<boolean>) =>
-  analyzeDiff(diff, provider, limits, reserve, env.REVIEW_DELIVERY === 'off' ? undefined : active) : undefined
+const analyze = provider ? (diff: string | undefined, reserve: () => Promise<boolean>, active: () => Promise<boolean>, comparison?: Comparison) =>
+  analyzeDiff(diff, provider, limits, reserve, env.REVIEW_DELIVERY === 'off' ? undefined : active, comparison) : undefined
 const stopReviews = github
   ? startReviews(db, env.REDIS_URL, env.WORKER_CONCURRENCY, github.read, event => log.warn(event), undefined, analyze, Boolean(github.publish),
-    github.snapshot ? indexRevision(db, github.snapshot, env.REVIEW_EXCLUDE_PATHS) : undefined)
+    github.snapshot ? indexRevision(db, github.snapshot, env.REVIEW_EXCLUDE_PATHS, github.mergeBase) : undefined)
   : undefined
 const stopPublisher = github?.publish ? startPublisher(db, github.publish, () => log.error('publication.poll_failed')) : undefined
 log.info({ index: env.REPOSITORY_INDEX, delivery: env.REVIEW_DELIVERY, enabled: Boolean(stopReviews), bugAnalysis: Boolean(analyze && stopReviews) }, 'reviews.configured')

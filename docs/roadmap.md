@@ -20,7 +20,9 @@ Implemented opt-in claim validation, commit-pinned informational reviews and neu
 
 The first milestone indexes a bounded head snapshot, resolves exported functions and their direct call sites, and records which declarations intersect the PR changes. The local caller lookup and two-file fixture exercise named import aliases across files.
 
-Next, use the merge base alongside the head to trace deleted or renamed exports. Retrieve bounded source excerpts for affected callers, verify their locations against the corresponding snapshots, and measure whether that context improves reviews. Semantic chunks, embeddings and hybrid ranking are later Phase 5 work.
+Compare mode now tracks callable public exports on both sides of a PR and supplies verified caller excerpts to generation and validation. The fixture evaluation pairs a broken consumer with a repaired one and supports an optional live comparison. Model-quality improvement remains unmeasured.
+
+Next, extend retrieval beyond direct calls with bounded dependency traversal and semantic chunks. Evaluate those results against the direct-caller baseline before introducing embeddings and hybrid ranking.
 
 ## Later milestones
 

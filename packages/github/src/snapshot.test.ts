@@ -1,6 +1,6 @@
 import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto'
 import { expect, it, vi } from 'vitest'
-import { githubSnapshot } from './snapshot.js'
+import { githubMergeBase, githubSnapshot } from './snapshot.js'
 
 const job = { installationId: '8', repositoryId: '9', name: 'demo', owner: 'test', reviewId: randomUUID(),
   headSha: 'b'.repeat(40), baseSha: 'a'.repeat(40), number: 2, configVersion: 1 as const }
@@ -16,6 +16,10 @@ function fixture(entries: typeof file[], truncated = false, raw = src) {
       expires_at: new Date(Date.now() + 3600000).toISOString(), permissions: { contents: 'read', pull_requests: 'read' } })
     if (path.endsWith('/pulls/2')) return Response.json({ number: 2, state: 'open', title: 'fixture',
       base: { sha: job.baseSha, repo: { id: 9 } }, head: { sha: job.headSha } })
+    if (path.endsWith('/compare/' + job.baseSha + '...' + job.headSha)) return Response.json({
+      base_commit: { sha: job.baseSha }, merge_base_commit: { sha: 'e'.repeat(40) },
+    })
+    if (path.endsWith('/git/commits/' + 'e'.repeat(40))) return Response.json({ sha: 'e'.repeat(40), tree: { sha: tree } })
     if (path.endsWith('/git/commits/' + job.headSha)) return Response.json({ sha: job.headSha, tree: { sha: tree } })
     if (path.endsWith('/git/trees/' + tree)) return Response.json({ sha: tree, truncated, tree: entries })
     if (path.endsWith('/git/blobs/' + blob)) {
@@ -37,4 +41,12 @@ it('rejects altered blobs and records an incomplete or oversized tree before loa
     await expect(f.read()).rejects.toThrow(/index_(size|tree)_limit/)
     expect(f.transport.mock.calls.some(([url]) => String(url).includes('/git/blobs/'))).toBe(false)
   }
+})
+
+it('reads the merge-base snapshot without weakening the live PR head check', async () => {
+  const { transport } = fixture([file])
+  const sha = await githubMergeBase('12', pem, transport)(job)
+  expect(sha).toBe('e'.repeat(40))
+  expect(await githubSnapshot('12', pem, transport)(job, () => true, sha)).toHaveLength(1)
+  expect(transport.mock.calls.some(([url]) => String(url).endsWith('/git/commits/' + sha))).toBe(true)
 })

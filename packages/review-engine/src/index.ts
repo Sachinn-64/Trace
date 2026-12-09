@@ -3,6 +3,7 @@ import type { StructuredProvider, StructuredRequest } from '@trace/ai'
 import { InvalidDiff, parseDiff, reviewable, type Hunk } from '@trace/diff-engine'
 import { candidates, type Analysis, type Candidate, type Location } from '@trace/shared/analysis'
 
+import { callerContext, matchingCaller, pertainsTo, type CallerContext, type Comparison } from '@trace/shared/comparison'
 import { validateClaims } from './validate.js'
 export { changedAnchor } from './validate.js'
 export { parseDiff } from '@trace/diff-engine'
@@ -44,16 +45,23 @@ export function checkLocation(location: Location, contexts: Context[], changed: 
   })
 }
 
-function rejectReason(finding: Candidate, contexts: Context[]) {
+function rejectReason(finding: Candidate, contexts: Context[], callers: CallerContext[]) {
   if (![finding.title, finding.description, finding.suggestedFix].every(s => s.trim().length > 0 && s.length <= 4000 && !s.includes('\u0000'))
     || finding.confidence < 0 || finding.confidence > 1) return 'invalid_fields'
   if (!checkLocation(finding, contexts, true)) return 'primary_evidence_mismatch'
-  if (finding.related.length > 4 || !finding.related.every(loc => checkLocation(loc, contexts, false)))
+  const relevant = callers.filter(c => pertainsTo(c, finding))
+  if (finding.related.length > 4 || !finding.related.every(loc => checkLocation(loc, contexts, false) || matchingCaller(loc, relevant)))
     return 'related_evidence_mismatch'
+  // Historical call sites alone cannot establish that an unchanged consumer still fails at the head.
+  for (const loc of finding.related) {
+    if (loc.side === 'LEFT' && !checkLocation(loc, contexts, false) && matchingCaller(loc, relevant) &&
+        !finding.related.some(r => r.side === 'RIGHT' && (matchingCaller(r, relevant) || checkLocation(r, contexts, false))))
+      return 'head_caller_evidence_missing'
+  }
 }
 
 export async function analyzeDiff(diff: string | undefined, provider: StructuredProvider, limits: ReviewLimits,
-  reserveCall: () => Promise<boolean>, validationLease?: () => Promise<boolean>): Promise<Result> {
+  reserveCall: () => Promise<boolean>, validationLease?: () => Promise<boolean>, comparison?: Comparison): Promise<Result> {
   if (diff === undefined) return { status: 'SKIPPED', reason: 'diff_capture_limit' }
   const contexts: Context[] = []
   const parts: string[] = []
@@ -78,7 +86,26 @@ export async function analyzeDiff(diff: string | undefined, provider: Structured
     }
   }
   if (!parts.length) return { status: 'SKIPPED', reason: omittedHunks ? 'context_budget' : 'no_eligible_hunks' }
-  const request: StructuredRequest = { instructions, input: '[' + parts.join(',') + ']', schema, maxOutputTokens: validationLease ? Math.max(1, Math.floor(limits.outputTokens * 0.65)) : limits.outputTokens }
+  let input = '[' + parts.join(',') + ']'
+  const callers: CallerContext[] = []
+  if (comparison) {
+    const hunks = input
+    for (const c of callerContext(comparison)) {
+      if (!contexts.some(h => (h.oldPath && pertainsTo(c, { path: h.oldPath, side: 'LEFT' })) ||
+        (h.newPath && pertainsTo(c, { path: h.newPath, side: 'RIGHT' })))) continue
+      const next = '{"hunks":' + hunks + ',"callers":' + JSON.stringify([...callers, c]) + '}'
+      if (Buffer.byteLength(next) <= limits.contextBytes) { callers.push(c); input = next }
+    }
+  }
+  const callerInstructions = [
+    'The primary location must be a changed line in a hunk. For cross-file claims cite the caller as related evidence, including its callLine.',
+    'LEFT caller excerpts are historical. A current caller regression requires RIGHT-side evidence. Check for caller fixes in the hunks.',
+    'Resolved means a direct call to the underlying declaration. An unchanged_blob proves identical caller text only. Check the import route before inferring a broken call.',
+  ].join(' ')
+  const request: StructuredRequest = {
+    instructions: callers.length ? instructions.replace('Only cite locations from the supplied hunks.', callerInstructions) : instructions,
+    input, schema, maxOutputTokens: validationLease ? Math.max(1, Math.floor(limits.outputTokens * 0.65)) : limits.outputTokens,
+  }
   if (limits.pricing) {
     const { input, output, maxCost } = limits.pricing
     const inputUpperEstimate = Buffer.byteLength(JSON.stringify(request)) + 256
@@ -94,17 +121,18 @@ export async function analyzeDiff(diff: string | undefined, provider: Structured
   const seen = new Set<string>()
   for (const finding of parsed.data.findings) {
     const key = JSON.stringify([finding.path, finding.side, finding.startLine, finding.endLine, finding.title.trim().toLowerCase()])
-    const reason = rejectReason(finding, contexts) ?? (seen.has(key) ? 'duplicate' : undefined)
+    const reason = rejectReason(finding, contexts, callers) ?? (seen.has(key) ? 'duplicate' : undefined)
     if (reason) rejected[reason] = (rejected[reason] ?? 0) + 1
     else { seen.add(key); findings.push(finding) }
   }
   const estimatedCostUsd = limits.pricing
     ? (reply.inputTokens * limits.pricing.input + reply.outputTokens * limits.pricing.output) / 1e6 : null
   const analysis: Analysis = {
-    provider: provider.name, model: reply.model, promptVersion, inputTokens: reply.inputTokens, outputTokens: reply.outputTokens,
+    provider: provider.name, model: reply.model, promptVersion: callers.length ? 'bug-callers-v1' : promptVersion,
+    ...(comparison && { callerExcerpts: callers.length }), inputTokens: reply.inputTokens, outputTokens: reply.outputTokens,
     includedHunks: contexts.length, omittedHunks, excludedFiles, rejectedCount: parsed.data.findings.length - findings.length,
     rejected, estimatedCostUsd, findings,
   }
-  if (validationLease) await validateClaims(analysis, contexts, provider, limits, validationLease)
+  if (validationLease) await validateClaims(analysis, contexts, provider, limits, validationLease, callers)
   return { status: 'ANALYZED', analysis }
 }

@@ -1,3 +1,4 @@
+import type { Comparison } from '@trace/shared/comparison'
 import { GenerationError, ProviderRateLimit } from '@trace/ai'
 import { analyzeDiff, captureLimit, ReviewError } from '@trace/review-engine'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -8,7 +9,7 @@ import { reviewMessage, type ReviewMessage } from '@trace/shared/github'
 import { redisOptions } from '@trace/shared/queue'
 
 type Indexer = ReturnType<typeof import('./index-revision.js').indexRevision>
-type BugReviewer = (diff: string | undefined, reserve: () => Promise<boolean>, active: () => Promise<boolean>) => ReturnType<typeof analyzeDiff>
+type BugReviewer = (diff: string | undefined, reserve: () => Promise<boolean>, active: () => Promise<boolean>, comparison?: Comparison) => ReturnType<typeof analyzeDiff>
 type ReadReview = (job: ReviewMessage, captureBytes?: number) => Promise<Retrieval>
 
 export async function processReview(db: Database, signal: ReviewMessage, read: ReadReview, analyze?: BugReviewer, publish = false, index?: Indexer) {
@@ -20,7 +21,8 @@ export async function processReview(db: Database, signal: ReviewMessage, read: R
     const { diffText, ...metadata } = await read(claim.job, analyze || index ? captureLimit : 0)
     if (index) indexed = await index(claim.job, diffText)
     if (analyze) {
-      const result = await analyze(diffText, () => reserveAnalysis(db, claim), () => activeAnalysis(db, claim))
+      const result = await analyze(diffText, () => reserveAnalysis(db, claim), () => activeAnalysis(db, claim),
+        indexed && 'comparison' in indexed ? indexed.comparison : undefined)
       outcome = result.status === 'ANALYZED' ? { ...metadata, ...result, publish } : { ...metadata, ...result }
     } else {
       outcome = { status: 'FETCHED', ...metadata }

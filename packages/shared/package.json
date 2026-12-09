@@ -18,6 +18,7 @@
     "./status": "./src/status.ts",
     "./github": "./src/github.ts",
     "./analysis": "./src/analysis.ts",
+    "./comparison": "./src/comparison.ts",
     "./snapshot": "./src/snapshot.ts"
   }
 }

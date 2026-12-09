@@ -91,3 +91,21 @@ it('preserves the original result and withholds claims when the validator fails 
     expect(generate).toHaveBeenCalledTimes(active ? 2 : 1)
   }
 })
+
+it('accepts an off-diff related quote only when the corresponding caller was supplied, with a diff-only primary anchor', async () => {
+  const declarationLines: [number, number] = [3, 6]
+  const ref = { declarationLines, exportLines: declarationLines, name: 'canReserve', path: finding.path, declarationPath: finding.path }
+  const caller = { path: 'cart.ts', side: 'RIGHT' as const, startLine: 9, endLine: 9, evidence: 'canReserve(1, 1)' }
+  const headSha = 'b'.repeat(40), mergeBaseSha = 'c'.repeat(40)
+  const comparison = { headSha, mergeBaseSha, totalChanges: 1, changes: [{ kind: 'modified' as const, before: ref, after: ref }],
+    callers: [{ ...caller, origin: 'resolved' as const, commitSha: headSha, blobSha: 'd'.repeat(40), callLine: 9, change: 0 }] }
+  const claim = { ...finding, related: [caller] }
+  const run = (findings: unknown[], report = comparison, contextBytes = limits.contextBytes) =>
+    analyzeDiff(diff, fixture(findings), { ...limits, contextBytes }, async () => true, undefined, report)
+  expect(await run([claim])).toMatchObject({ analysis: { findings: [claim], callerExcerpts: 1, promptVersion: 'bug-callers-v1' } })
+  expect(await run([claim], comparison, 720)).toMatchObject({ analysis: { findings: [], callerExcerpts: 0 } })
+  expect(await run([claim], { ...comparison, callers: [{ ...comparison.callers[0]!, commitSha: mergeBaseSha }] }))
+    .toMatchObject({ analysis: { findings: [], callerExcerpts: 0 } })
+  expect(await run([{ ...claim, related: [{ ...caller, evidence: 'fiction' }] }, { ...claim, ...caller }]))
+    .toMatchObject({ analysis: { rejected: { primary_evidence_mismatch: 1, related_evidence_mismatch: 1 } } })
+})

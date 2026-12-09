@@ -4,9 +4,12 @@ export type IndexedSymbol = { ordinal: number, path: string, name: string, start
 export type CallSite = { target: number, path: string, line: number, column: number }
 export type SymbolGraph = { files: IndexedFile[], symbols: IndexedSymbol[], calls: CallSite[] }
 
+export type PublicExport = { path: string, name: string, target: number, fingerprint: string, exportLines: [number, number] | null }
+export type CompiledGraph = SymbolGraph & { exports: PublicExport[] }
+
 export type IndexResult =
   | { reason: string }
-  | { profile: string, targets: number[], snapshot: { id: string } | { graph: SymbolGraph } }
+  | { profile: string, comparison?: import('./comparison.js').Comparison, targets: number[], snapshot: { id: string } | { graph: SymbolGraph } }
 
 // Bump when discovery, compiler settings, graph semantics or limits change.
 export const indexVersion = 'typescript-direct-calls-v1'

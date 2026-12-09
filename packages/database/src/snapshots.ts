@@ -31,7 +31,7 @@ export async function saveIndex(tx: Prisma.TransactionClient, job: ReviewMessage
     await tx.codeSymbol.createMany({ data: symbols.map(s => ({ ...s, snapshotId })) })
     await tx.callSite.createMany({ data: calls.map(c => ({ ...c, snapshotId })) })
   }
-  await tx.reviewIndex.create({ data: { reviewId, snapshotId: snapshot.id } })
+  await tx.reviewIndex.create({ data: { reviewId, snapshotId: snapshot.id, ...(result.comparison && { comparison: result.comparison }) } })
   await tx.changedSymbol.createMany({ data: result.targets.map(ordinal => ({ reviewId, snapshotId: snapshot.id, ordinal })) })
 }
 
@@ -40,7 +40,7 @@ export async function reviewCallers(db: Database, scope: Pick<ReviewMessage, 'in
   const row = await db.reviewIndex.findFirst({ where: { reviewId, review: { pullRequest: {
     installationId, repositoryId, repository: { enabled: true, installation: { status: 'ACTIVE' } },
   } } }, select: {
-    skipReason: true, review: { select: { headSha: true } }, _count: { select: { changed: true } },
+    skipReason: true, comparison: true, review: { select: { headSha: true } }, _count: { select: { changed: true } },
     changed: { orderBy: { ordinal: 'asc' }, take: 50, select: { symbol: { select: {
       name: true, path: true, startLine: true, endLine: true, _count: { select: { calls: true } },
       calls: { orderBy: [{ path: 'asc' }, { line: 'asc' }, { column: 'asc' }], take: 20, select: { path: true, line: true, column: true } },
@@ -48,5 +48,6 @@ export async function reviewCallers(db: Database, scope: Pick<ReviewMessage, 'in
   } })
   if (!row) return null
   return { headSha: row.review.headSha, skipReason: row.skipReason, totalChanged: row._count.changed,
+    ...(row.comparison && { comparison: row.comparison }),
     changed: row.changed.map(({ symbol: { _count, calls, ...decl } }) => ({ ...decl, totalCallSites: _count.calls, calls })) }
 }
