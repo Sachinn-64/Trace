@@ -1,0 +1,13 @@
+{
+  "name": "@trace/code-intelligence",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "typescript": "~5.9.3",
+    "@trace/shared": "workspace:*"
+  },
+  "exports": "./src/index.ts"
+}

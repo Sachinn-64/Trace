@@ -17,6 +17,7 @@
     "./queue": "./src/queue.ts",
     "./status": "./src/status.ts",
     "./github": "./src/github.ts",
-    "./analysis": "./src/analysis.ts"
+    "./analysis": "./src/analysis.ts",
+    "./snapshot": "./src/snapshot.ts"
   }
 }

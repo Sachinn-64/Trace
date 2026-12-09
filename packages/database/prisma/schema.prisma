@@ -30,8 +30,9 @@ model Repository {
   id             String
   owner          String
   name           String
-  enabled        Boolean            @default(true)
-  installation   GitHubInstallation @relation(fields: [installationId], references: [id])
+  enabled        Boolean              @default(true)
+  installation   GitHubInstallation   @relation(fields: [installationId], references: [id])
+  snapshots      RepositorySnapshot[]
   pullRequests   PullRequest[]
 
   @@id([installationId, id])
@@ -84,6 +85,7 @@ model Review {
   updatedAt     DateTime     @updatedAt @db.Timestamptz(3)
   pullRequest   PullRequest  @relation(fields: [pullRequestId], references: [id])
   analysis      BugAnalysis?
+  index         ReviewIndex?
   publication   Publication?
   job           ReviewJob?
 
@@ -171,4 +173,76 @@ model Publication {
   updatedAt      DateTime          @updatedAt @db.Timestamptz(3)
 
   @@index([status, availableAt])
+}
+
+model RepositorySnapshot {
+  id             String           @id @default(uuid()) @db.Uuid
+  installationId String
+  repositoryId   String
+  headSha        String
+  profile        String
+  repository     Repository       @relation(fields: [installationId, repositoryId], references: [installationId, id])
+  files          RepositoryFile[]
+  reviews        ReviewIndex[]
+
+  @@unique([installationId, repositoryId, headSha, profile])
+}
+
+model RepositoryFile {
+  snapshotId String             @db.Uuid
+  path       String
+  sha        String
+  snapshot   RepositorySnapshot @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
+  symbols    CodeSymbol[]
+  calls      CallSite[]
+
+  @@id([snapshotId, path])
+}
+
+model CodeSymbol {
+  snapshotId String          @db.Uuid
+  ordinal    Int
+  path       String
+  name       String
+  startLine  Int
+  endLine    Int
+  file       RepositoryFile  @relation(fields: [snapshotId, path], references: [snapshotId, path], onDelete: Cascade)
+  calls      CallSite[]
+  changedIn  ChangedSymbol[]
+
+  @@id([snapshotId, ordinal])
+}
+
+model CallSite {
+  snapshotId String         @db.Uuid
+  path       String
+  line       Int
+  column     Int
+  target     Int
+  file       RepositoryFile @relation(fields: [snapshotId, path], references: [snapshotId, path], onDelete: Cascade)
+  symbol     CodeSymbol     @relation(fields: [snapshotId, target], references: [snapshotId, ordinal], onDelete: Cascade)
+
+  @@id([snapshotId, path, line, column, target])
+  @@index([snapshotId, target])
+}
+
+model ReviewIndex {
+  reviewId   String              @id @db.Uuid
+  review     Review              @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  snapshotId String?             @db.Uuid
+  snapshot   RepositorySnapshot? @relation(fields: [snapshotId], references: [id])
+  skipReason String?
+  changed    ChangedSymbol[]
+
+  @@unique([reviewId, snapshotId])
+}
+
+model ChangedSymbol {
+  reviewId   String      @db.Uuid
+  snapshotId String      @db.Uuid
+  ordinal    Int
+  review     ReviewIndex @relation(fields: [reviewId, snapshotId], references: [reviewId, snapshotId], onDelete: Cascade)
+  symbol     CodeSymbol  @relation(fields: [snapshotId, ordinal], references: [snapshotId, ordinal], onDelete: Cascade)
+
+  @@id([reviewId, snapshotId, ordinal])
 }

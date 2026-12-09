@@ -1,0 +1,13 @@
+export type SourceBlob = { path: string, sha: string, text: string }
+export type IndexedFile = Pick<SourceBlob, 'path' | 'sha'>
+export type IndexedSymbol = { ordinal: number, path: string, name: string, startLine: number, endLine: number }
+export type CallSite = { target: number, path: string, line: number, column: number }
+export type SymbolGraph = { files: IndexedFile[], symbols: IndexedSymbol[], calls: CallSite[] }
+
+export type IndexResult =
+  | { reason: string }
+  | { profile: string, targets: number[], snapshot: { id: string } | { graph: SymbolGraph } }
+
+// Bump when discovery, compiler settings, graph semantics or limits change.
+export const indexVersion = 'typescript-direct-calls-v1'
+export const snapshotLimits = { files: 80, bytes: 1024 * 1024, fileBytes: 96 * 1024, entries: 20000, graphRows: 12000 }

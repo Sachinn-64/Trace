@@ -1,3 +1,5 @@
+import { saveIndex } from './snapshots.js'
+import type { IndexResult } from '@trace/shared/snapshot'
 import type { Analysis } from '@trace/shared/analysis'
 import { randomUUID } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
@@ -30,7 +32,7 @@ export async function dueReviews(db: Database) {
   return rows.map(row => message(row.review))
 }
 
-export async function claimReview(db: Database, signal: ReviewMessage) {
+export async function claimReview(db: Database, signal: ReviewMessage, indexing = false) {
   return db.$transaction(async tx => {
     await lockInstallation(tx, signal.installationId)
     const pending = await tx.reviewJob.findUnique({
@@ -49,7 +51,7 @@ export async function claimReview(db: Database, signal: ReviewMessage) {
     }
     const lease = randomUUID()
     await tx.reviewJob.update({ where: { reviewId: job.reviewId }, data: {
-      lease, availableAt: new Date(Date.now() + 120000), attempts: { increment: 1 },
+      lease, availableAt: new Date(Date.now() + (indexing ? 240000 : 120000)), attempts: { increment: 1 },
     } })
     await tx.review.update({ where: { id: job.reviewId }, data: { status: 'FETCHING', reason: null } })
     return { job, lease, attempt: pending.attempts + 1 }
@@ -76,7 +78,7 @@ export type ReviewOutcome =
   | { status: 'STALE' | 'FAILED', reason: string }
   | { status: 'RETRY', reason: string, retryAt?: Date | undefined, providerRejected?: true }
 
-export async function finishReview(db: Database, claim: Claim, outcome: ReviewOutcome) {
+export async function finishReview(db: Database, claim: Claim, outcome: ReviewOutcome, index?: IndexResult) {
   const { job, lease, attempt } = claim
   await db.$transaction(async tx => {
     await lockInstallation(tx, job.installationId)
@@ -94,6 +96,7 @@ export async function finishReview(db: Database, claim: Claim, outcome: ReviewOu
       return
     }
     await tx.reviewJob.deleteMany({ where })
+    if (index && ['ANALYZED', 'FETCHED', 'SKIPPED'].includes(outcome.status)) await saveIndex(tx, job, index)
     if (outcome.status === 'ANALYZED') {
       const { analysis, publish, ...metadata } = outcome
       const { findings, ...run } = analysis
@@ -104,5 +107,5 @@ export async function finishReview(db: Database, claim: Claim, outcome: ReviewOu
     }
     const data = outcome.status === 'RETRY' ? { status: 'FAILED' as const, reason: outcome.reason } : outcome
     await tx.review.update({ where: { id: job.reviewId }, data })
-  })
+  }, { timeout: index ? 20000 : 5000 })
 }

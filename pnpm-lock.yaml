@@ -100,9 +100,15 @@ importers:
       '@trace/ai':
         specifier: workspace:*
         version: link:../../packages/ai
+      '@trace/code-intelligence':
+        specifier: workspace:*
+        version: link:../../packages/code-intelligence
       '@trace/database':
         specifier: workspace:*
         version: link:../../packages/database
+      '@trace/diff-engine':
+        specifier: workspace:*
+        version: link:../../packages/diff-engine
       '@trace/github':
         specifier: workspace:*
         version: link:../../packages/github
@@ -124,6 +130,15 @@ importers:
       zod:
         specifier: ^4.1.0
         version: 4.6.7
+
+  packages/code-intelligence:
+    dependencies:
+      '@trace/shared':
+        specifier: workspace:*
+        version: link:../shared
+      typescript:
+        specifier: ~5.9.3
+        version: 5.9.3
 
   packages/database:
     dependencies:

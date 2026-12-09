@@ -14,6 +14,7 @@
   "exports": {
     "./client": "./src/client.ts",
     "./signature": "./src/signature.ts",
-    "./publication": "./src/publication.ts"
+    "./publication": "./src/publication.ts",
+    "./snapshot": "./src/snapshot.ts"
   }
 }

@@ -6,12 +6,13 @@ import { createHash, createHmac, generateKeyPairSync, randomBytes, randomUUID } 
 import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
-import { acceptDelivery, claimReview, reserveAnalysis, dueReviews, finishReview, openDatabase } from '@trace/database'
+import { reviewCallers, acceptDelivery, claimReview, reserveAnalysis, dueReviews, finishReview, openDatabase } from '@trace/database'
 import { readConfig, workerConfig } from '@trace/shared/config'
 import { githubReader } from '../../packages/github/src/client.js'
 import { createApp } from '../../apps/api/src/app.js'
 import { dispatchReviews, processReview, startReviews } from '../../apps/worker/src/reviews.js'
 
+import { indexRevision } from '../../apps/worker/src/index-revision.js'
 import { publishNext } from '../../apps/worker/src/publication.js'
 import { githubPublisher } from '../../packages/github/src/publication.js'
 
@@ -340,4 +341,54 @@ it('cancels a partially published revision on push and preserves its confirmed r
   expect(await review.state()).toMatchObject({ status: 'STALE', reason: 'revision_changed', remoteCheckId: null })
   expect(await publishNext(db, connect)).toBe(false)
   expect(handle).toHaveBeenCalledOnce()
+})
+
+it('persists changed exports and unchanged callers, reuses same-head graphs and scopes lookups by installation', async () => {
+  const load = vi.fn(async () => ['users.ts', 'profile.ts'].map(path => {
+    const text = readFileSync(new URL('../fixtures/callers/' + path, import.meta.url), 'utf8')
+    return { path, text, sha: createHash('sha1').update('blob ' + Buffer.byteLength(text) + '\0' + text).digest('hex') }
+  }))
+  const index = indexRevision(db, load, [])
+  const diffText = readFileSync(new URL('../fixtures/callers/change.diff', import.meta.url), 'utf8')
+  const read = async () => ({ ...fetched, diffText })
+  for (const [installation, number, head] of [[114, 5, 'b'], [114, 6, 'b'], [115, 5, 'b'], [114, 5, 'd']] as const) {
+    await send('pull_request', { ...pr(installation, 'opened', head, head === 'd' ? '2026-12-02T01:00:00Z' : undefined), number })
+    const job = (await dueReviews(db)).find(j => j.installationId === String(installation) && j.number === number)!
+    await processReview(db, job, read, undefined, false, index)
+    const result = await reviewCallers(db, job)
+    expect(result).toMatchObject({ headSha: head.repeat(40), skipReason: null, totalChanged: 1,
+      changed: [{ name: 'findUser', path: 'users.ts', startLine: 1, endLine: 4, totalCallSites: 1,
+        calls: [{ path: 'profile.ts', line: 4, column: 10 }] }] })
+    if (installation === 114 && number === 5 && head === 'b') {
+      const output = execFileSync('pnpm', ['review:callers', job.installationId, job.repositoryId, job.reviewId],
+        { env: { ...process.env, DATABASE_URL: url.href }, encoding: 'utf8' })
+      expect(output).toContain('"path": "profile.ts"')
+    }
+    expect(await reviewCallers(db, { ...job, installationId: '999' })).toBeNull()
+    expect(await reviewCallers(db, { ...job, repositoryId: '999' })).toBeNull()
+    await processReview(db, job, read, undefined, false, index)
+  }
+  expect(load).toHaveBeenCalledTimes(3)
+  expect(await db.repositorySnapshot.count()).toBe(3)
+})
+
+it('records the skip reason for an incomplete diff and completes the ordinary fetch', async () => {
+  await send('pull_request', pr(117))
+  const job = (await dueReviews(db)).find(j => j.installationId === '117')!
+  const load = vi.fn(async () => [])
+  await processReview(db, job, async () => fetched, undefined, false, indexRevision(db, load, []))
+  expect(await reviewCallers(db, job)).toMatchObject({ totalChanged: 0, skipReason: 'index_diff_limit' })
+  expect(await db.review.findUnique({ where: { id: job.reviewId } })).toMatchObject({ status: 'FETCHED' })
+  expect(load).not.toHaveBeenCalled()
+})
+
+it('discards an index if a webhook invalidates its lease during compilation', async () => {
+  await send('pull_request', pr(116))
+  const job = (await dueReviews(db)).find(j => j.installationId === '116')!
+  await processReview(db, job, async () => fetched, undefined, false, async () => {
+    await send('installation', { action: 'deleted', installation: { id: 116 } })
+    return { profile: 'test', targets: [], snapshot: { graph: { files: [], symbols: [], calls: [] } } }
+  })
+  expect(await db.reviewIndex.count({ where: { reviewId: job.reviewId } })).toBe(0)
+  expect(await db.repositorySnapshot.count({ where: { installationId: '116' } })).toBe(0)
 })

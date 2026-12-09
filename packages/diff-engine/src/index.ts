@@ -110,7 +110,7 @@ export function parseDiff(diff: string): FileChange[] {
   return files
 }
 
-export function reviewable(file: FileChange, exclude: readonly string[]) {
+export function reviewable(file: Pick<FileChange, 'oldPath' | 'newPath' | 'binary'>, exclude: readonly string[]) {
   const path = file.newPath ?? file.oldPath
   if (!path || file.binary || !/\.[cm]?[jt]sx?$/i.test(path)) return false
   return [file.oldPath, file.newPath].every(source => {

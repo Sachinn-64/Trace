@@ -6,7 +6,8 @@
     "typecheck": "tsc --noEmit",
     "dev": "tsx watch --exclude '**/node_modules/**' --exclude '../../node_modules/**' src/main.ts",
     "start": "tsx src/main.ts",
-    "smoke": "tsx src/smoke.ts"
+    "smoke": "tsx src/smoke.ts",
+    "callers": "tsx src/callers.ts"
   },
   "dependencies": {
     "@trace/database": "workspace:*",
@@ -15,6 +16,8 @@
     "bullmq": "^5.65.0",
     "@trace/github": "workspace:*",
     "@trace/review-engine": "workspace:*",
-    "@trace/ai": "workspace:*"
+    "@trace/ai": "workspace:*",
+    "@trace/code-intelligence": "workspace:*",
+    "@trace/diff-engine": "workspace:*"
   }
 }

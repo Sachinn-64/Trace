@@ -16,9 +16,11 @@ Implemented a typed Git diff parser, one OpenAI adapter, a bug-detection prompt 
 
 Implemented opt-in claim validation, commit-pinned informational reviews and neutral Checks. The worker records each GitHub write and reconciles ambiguous responses. Live App permissions and comment rendering still need a development installation.
 
-## Next · Phase 5
+## Phase 5 · Symbol indexing
 
-Start with immutable JS/TS snapshots and TypeScript symbol resolution. Use a two-file fixture to verify that a changed export leads back to its caller. Commit-scoped dependency traversal and reusable semantic chunks establish the basis for hybrid retrieval.
+The first milestone indexes a bounded head snapshot, resolves exported functions and their direct call sites, and records which declarations intersect the PR changes. The local caller lookup and two-file fixture exercise named import aliases across files.
+
+Next, use the merge base alongside the head to trace deleted or renamed exports. Retrieve bounded source excerpts for affected callers, verify their locations against the corresponding snapshots, and measure whether that context improves reviews. Semantic chunks, embeddings and hybrid ranking are later Phase 5 work.
 
 ## Later milestones
 

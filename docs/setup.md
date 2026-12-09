@@ -92,6 +92,19 @@ docker compose exec postgres psql -U trace -d trace -c 'SELECT "reviewId", statu
 
 `PUBLISHED` means GitHub returned or confirmed both IDs. `STALE` means the PR or access changed. For `FAILED`, inspect the reason and App permissions. For `UNCERTAIN`, inspect the PR reviews and commit Checks for the publication ID before taking any manual action. Switching out of publish mode pauses outstanding deliveries once publishing workers stop.
 
+## Find callers of changed exports
+
+Configure the GitHub App with read access to Contents and Pull requests. Set `REPOSITORY_INDEX=on` on every worker, run `pnpm db:migrate`, restart the workers and open or update a JS/TS PR. Indexing works with the fetch-only reviewer and needs no model key. It applies to newly processed revisions.
+
+Find the IDs for a local review and inspect its callers.
+
+```sh
+docker compose exec postgres psql -U trace -d trace -c 'SELECT p."installationId", p."repositoryId", i."reviewId", i."skipReason" FROM "ReviewIndex" i JOIN "Review" r ON r.id = i."reviewId" JOIN "PullRequest" p ON p.id = r."pullRequestId" ORDER BY r."updatedAt" DESC LIMIT 10'
+pnpm review:callers <installation-id> <repository-id> <review-uuid>
+```
+
+Replace the three arguments with values from the same row. The command prints the head SHA, changed exported functions, and the file, line and column of each resolved call. It returns up to 50 changed symbols and 20 call sites per symbol, with totals. A `skipReason` explains an incomplete index. An empty call list means the index found no supported direct call.
+
 ## Code map
 
 | Where | What lives there |
@@ -100,6 +113,7 @@ docker compose exec postgres psql -U trace -d trace -c 'SELECT "reviewId", statu
 | [apps/api](../apps/api) | Express webhook, health, and readiness routes |
 | [apps/worker](../apps/worker) | Queue consumers and review scheduling |
 | [packages/github](../packages/github) | Webhook signatures, installation tokens, PR retrieval, reviews and Checks |
+| [packages/code-intelligence](../packages/code-intelligence) | TypeScript symbol resolution and direct call sites |
 | [packages/diff-engine](../packages/diff-engine) | Unified diff parsing and old/new line coordinates |
 | [packages/review-engine](../packages/review-engine) and [packages/ai](../packages/ai) | Bug-review prompt, evidence checks, and structured model output |
 | [packages/database](../packages/database) and [packages/shared](../packages/shared) | Prisma schema, durable job state, shared configuration, and message types |

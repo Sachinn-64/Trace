@@ -7,15 +7,18 @@ import { GitHubFailure, type Retrieval } from '@trace/github/client'
 import { reviewMessage, type ReviewMessage } from '@trace/shared/github'
 import { redisOptions } from '@trace/shared/queue'
 
+type Indexer = ReturnType<typeof import('./index-revision.js').indexRevision>
 type BugReviewer = (diff: string | undefined, reserve: () => Promise<boolean>, active: () => Promise<boolean>) => ReturnType<typeof analyzeDiff>
 type ReadReview = (job: ReviewMessage, captureBytes?: number) => Promise<Retrieval>
 
-export async function processReview(db: Database, signal: ReviewMessage, read: ReadReview, analyze?: BugReviewer, publish = false) {
-  const claim = await claimReview(db, signal)
+export async function processReview(db: Database, signal: ReviewMessage, read: ReadReview, analyze?: BugReviewer, publish = false, index?: Indexer) {
+  const claim = await claimReview(db, signal, Boolean(index))
   if (!claim) return
+  let indexed: Awaited<ReturnType<Indexer>> | undefined
   let outcome: ReviewOutcome
   try {
-    const { diffText, ...metadata } = await read(claim.job, analyze ? captureLimit : 0)
+    const { diffText, ...metadata } = await read(claim.job, analyze || index ? captureLimit : 0)
+    if (index) indexed = await index(claim.job, diffText)
     if (analyze) {
       const result = await analyze(diffText, () => reserveAnalysis(db, claim), () => activeAnalysis(db, claim))
       outcome = result.status === 'ANALYZED' ? { ...metadata, ...result, publish } : { ...metadata, ...result }
@@ -33,7 +36,7 @@ export async function processReview(db: Database, signal: ReviewMessage, read: R
       outcome = { status: 'RETRY', reason: 'github_request_failed' }
     }
   }
-  await finishReview(db, claim, outcome)
+  await finishReview(db, claim, outcome, indexed)
 }
 
 export async function dispatchReviews(db: Database, enqueue: (job: ReviewMessage) => Promise<unknown>) {
@@ -48,11 +51,11 @@ export async function dispatchReviews(db: Database, enqueue: (job: ReviewMessage
 }
 
 export function startReviews(db: Database, address: string, concurrency: number, read: ReadReview,
-  report: (event: string) => void, queueName = 'trace-github-reviews', analyze?: BugReviewer, publish = false) {
+  report: (event: string) => void, queueName = 'trace-github-reviews', analyze?: BugReviewer, publish = false, index?: Indexer) {
   const consumer = new Worker(queueName, async task => {
     const signal = reviewMessage.parse(task.data)
     if (task.name !== 'fetch' || task.id !== signal.reviewId) throw new Error('Invalid review job')
-    await processReview(db, signal, read, analyze, publish)
+    await processReview(db, signal, read, analyze, publish, index)
   }, { connection: redisOptions(address, 'worker'), concurrency })
   consumer.on('error', () => report('reviews.redis_error'))
   consumer.on('failed', () => report('reviews.job_error'))
