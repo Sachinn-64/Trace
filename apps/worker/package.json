@@ -13,6 +13,8 @@
     "@trace/shared": "workspace:*",
     "tsx": "^4.20.0",
     "bullmq": "^5.65.0",
-    "@trace/github": "workspace:*"
+    "@trace/github": "workspace:*",
+    "@trace/review-engine": "workspace:*",
+    "@trace/ai": "workspace:*"
   }
 }

@@ -18,4 +18,4 @@ export async function recordCompletion(db: Database, id: string) {
 }
 
 export { acceptDelivery } from './deliveries.js'
-export { claimReview, dueReviews, finishReview, type ReviewOutcome } from './review-jobs.js'
+export { claimReview, reserveAnalysis, dueReviews, finishReview, type ReviewOutcome } from './review-jobs.js'

@@ -42,7 +42,15 @@
       "persistent": true,
       "passThroughEnv": [
         "GITHUB_APP_ID",
-        "GITHUB_PRIVATE_KEY_PATH"
+        "GITHUB_PRIVATE_KEY_PATH",
+        "OPENAI_API_KEY",
+        "OPENAI_REVIEW_MODEL",
+        "REVIEW_CONTEXT_BYTES",
+        "REVIEW_OUTPUT_TOKENS",
+        "REVIEW_EXCLUDE_PATHS",
+        "REVIEW_INPUT_USD_PER_MTOK",
+        "REVIEW_OUTPUT_USD_PER_MTOK",
+        "REVIEW_MAX_COST_USD"
       ]
     }
   }

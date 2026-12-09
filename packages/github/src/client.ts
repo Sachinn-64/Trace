@@ -9,7 +9,7 @@ const pull = z.object({
   base: z.object({ sha: commitSha, repo: z.object({ id: z.number().int() }) }),
   head: z.object({ sha: commitSha }),
 })
-export type Retrieval = { title: string, diffBytes: number, diffSha256: string }
+export type Retrieval = { title: string, diffBytes: number, diffSha256: string, diffText?: string }
 
 export class GitHubFailure extends Error {
   constructor(readonly code: string, readonly disposition: 'STALE' | 'FAILED' | 'RETRY', readonly retryAt?: Date) {
@@ -36,7 +36,7 @@ export function githubReader(appId: string, privateKey: string, transport: typeo
   const auth = createAppAuth({
     appId, privateKey, request: request.defaults({ request: { fetch: timedFetch } }),
   })
-  return async (job: ReviewMessage): Promise<Retrieval> => {
+  return async (job: ReviewMessage, captureBytes = 0): Promise<Retrieval> => {
     const deadline = AbortSignal.timeout(45000)
     const options = {
       type: 'installation' as const, installationId: Number(job.installationId),
@@ -84,6 +84,7 @@ export function githubReader(appId: string, privateKey: string, transport: typeo
     const diff = await get('/compare/' + job.baseSha + '...' + job.headSha, 'application/vnd.github.diff')
     if (!diff.body) throw new GitHubFailure('missing_diff', 'FAILED')
     const hash = createHash('sha256')
+    let chunks: Uint8Array[] | undefined = captureBytes > 0 ? [] : undefined
     let diffBytes = 0
     const reader = diff.body.getReader()
     try {
@@ -95,12 +96,21 @@ export function githubReader(appId: string, privateKey: string, transport: typeo
           await reader.cancel()
           throw new GitHubFailure('diff_too_large', 'FAILED')
         }
+        if (diffBytes > captureBytes) chunks = undefined
+        chunks?.push(value)
         hash.update(value)
       }
     } finally {
       reader.releaseLock()
     }
+    let diffText: string | undefined
+    if (chunks) {
+      try { diffText = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)) } catch {
+        throw new GitHubFailure('invalid_diff_encoding', 'FAILED')
+      }
+    }
     const { title } = await current()
-    return { title, diffBytes, diffSha256: hash.digest('hex') }
+    return { title, diffBytes, diffSha256: hash.digest('hex'),
+      ...(diffText !== undefined && { diffText }) }
   }
 }

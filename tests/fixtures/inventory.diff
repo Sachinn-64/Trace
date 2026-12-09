@@ -1,0 +1,9 @@
+diff --git a/src/inventory.ts b/src/inventory.ts
+index aa1bb22..bb2cc33 100644
+--- a/src/inventory.ts
++++ b/src/inventory.ts
+@@ -4,3 +4,3 @@ export function canReserve(stock: number, requested: number) {
+   if (requested <= 0) return false
+-  return stock >= requested
++  return stock > requested
+ }

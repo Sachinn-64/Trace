@@ -2,7 +2,7 @@
 
 Beyond diffs. Before failures.
 
-Trace receives GitHub pull request events and retrieves the diff for the recorded base and head commits. Review analysis is the next milestone.
+Trace receives GitHub pull request events and retrieves the diff for the recorded base and head commits. A configured worker can send JS/TS diff hunks to a bug-detection model and store findings with matching source evidence.
 
 ## Local development
 
@@ -59,6 +59,27 @@ docker compose exec postgres psql -U trace -d trace -c 'SELECT "headSha", status
 ```
 
 Use your configured database name and user if you changed the defaults. `FETCHED` means the worker read the matching diff and confirmed the revision. A 401 points to a signature mismatch. A 503 for a configured webhook means the API could not confirm durable acceptance. Redeliver the event from GitHub after restoring the database.
+
+## Enable the bug reviewer
+
+Configure the GitHub App first. In the worker environment, set `OPENAI_API_KEY` and `OPENAI_REVIEW_MODEL` together. Choose a model available to your API project that supports structured outputs on the Responses API. Enabling these settings allows this worker to send eligible diff hunks from its connected repositories to OpenAI. Without them it keeps the fetch-only workflow. [Structured outputs](https://developers.openai.com/api/docs/guides/structured-outputs)
+
+Run `pnpm db:migrate`, restart the worker and open or update a JS/TS PR. Existing completed reviews aren't backfilled. A scheduled review can finish as `FETCHED` (retrieval only), `ANALYZED` (model response processed), `SKIPPED` (no eligible input or over budget), `STALE` or `FAILED`. A successful AI run can have zero findings. Results are local to Trace.
+
+| Worker setting | Effect |
+| --- | --- |
+| `REVIEW_CONTEXT_BYTES` | Maximum serialized diff context per request. Defaults to 24,000 bytes. |
+| `REVIEW_OUTPUT_TOKENS` | Maximum generated tokens. Defaults to 2,048. |
+| `REVIEW_EXCLUDE_PATHS` | Comma-separated files or directory prefixes, relative to the repository root. Applies to both sides of renames. |
+| `REVIEW_INPUT_USD_PER_MTOK`, `REVIEW_OUTPUT_USD_PER_MTOK`, `REVIEW_MAX_COST_USD` | Optional estimated spending ceiling per run. Set all three using your model's input and output rates per million tokens. |
+
+Use the local PostgreSQL database to inspect the lines and evidence for a review.
+
+```sh
+docker compose exec postgres psql -U trace -d trace -c 'SELECT "reviewId", severity, path, "startLine", title, evidence FROM "Finding" ORDER BY "reviewId", path, "startLine"'
+```
+
+`BugAnalysis` records the model snapshot reported by the provider, prompt version, token usage, coverage in hunks and reasons that candidates were dropped. `EVIDENCE_MATCHED` means the quoted lines matched the selected diff. Semantic validation and GitHub publishing are planned for Phase 4.
 
 ## Tests and builds
 

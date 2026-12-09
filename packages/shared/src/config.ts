@@ -20,10 +20,23 @@ export const apiConfig = service.extend({
 export const workerConfig = service.extend({
   GITHUB_APP_ID: z.string().regex(/^[1-9]\d*$/).optional(),
   GITHUB_PRIVATE_KEY_PATH: z.string().min(1).optional(),
+  OPENAI_API_KEY: z.string().trim().min(1).optional(),
+  OPENAI_REVIEW_MODEL: z.string().trim().min(1).optional(),
+  REVIEW_CONTEXT_BYTES: z.coerce.number().int().min(1024).max(128000).default(24000),
+  REVIEW_OUTPUT_TOKENS: z.coerce.number().int().min(256).max(8192).default(2048),
+  REVIEW_EXCLUDE_PATHS: z.string().default('').transform(value => value.split(',').map(s => s.trim()).filter(Boolean)),
+  REVIEW_INPUT_USD_PER_MTOK: z.coerce.number().positive().optional(),
+  REVIEW_OUTPUT_USD_PER_MTOK: z.coerce.number().positive().optional(),
+  REVIEW_MAX_COST_USD: z.coerce.number().positive().optional(),
   WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(32).default(2),
 }).refine(value => Boolean(value.GITHUB_APP_ID) === Boolean(value.GITHUB_PRIVATE_KEY_PATH), {
   path: ['GITHUB_PRIVATE_KEY_PATH'], message: 'Configure both GitHub App settings',
-})
+}).refine(value => Boolean(value.OPENAI_API_KEY) === Boolean(value.OPENAI_REVIEW_MODEL), {
+  path: ['OPENAI_REVIEW_MODEL'], message: 'Configure a key and a model together',
+}).refine(value => {
+  const prices = [value.REVIEW_INPUT_USD_PER_MTOK, value.REVIEW_OUTPUT_USD_PER_MTOK, value.REVIEW_MAX_COST_USD]
+  return prices.every(p => p === undefined) || prices.every(p => p !== undefined)
+}, { path: ['REVIEW_MAX_COST_USD'], message: 'Configure both rates and the spending ceiling together' })
 export const webConfig = z.object({
   TRACE_API_URL: z.url({ protocol: /^https?$/ }).default('http://127.0.0.1:4000'),
 })

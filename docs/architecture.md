@@ -18,11 +18,23 @@ Express authenticates the original request bytes with HMAC-SHA256, then validate
 
 The pending `ReviewJob` row is the outbox. A dispatcher sends a BullMQ signal using the review UUID as the job ID. An overdue row is sent again even if Redis previously accepted the signal. PostgreSQL keeps the retry time, attempt count and lease while work is pending. The consumer loads the job from PostgreSQL and claims a two-minute lease. Completion must present the same lease. Removing a repository or accepting a newer revision can therefore invalidate an in-flight write.
 
-The worker requests an installation token scoped to one repository with read access to contents and pull requests. Tokens stay in memory. It verifies the repository ID, PR state and base and head SHAs, streams the GitHub comparison between those two commits, then checks the PR again. A successful retrieval stores the title, byte count and SHA-256 digest. Diff contents are discarded after hashing. The next phase will consume the diff for analysis.
+The worker requests an installation token scoped to one repository with read access to contents and pull requests. Tokens stay in memory. It verifies the repository ID, PR state and base and head SHAs, streams the GitHub comparison between those two commits, then checks the PR again. A successful retrieval stores the title, byte count and SHA-256 digest. Fetch-only workers discard the diff after hashing. An AI-enabled worker also retains up to 512 KiB in memory until the post-fetch freshness check passes.
 
 Older PR events are ignored using GitHub's update timestamp. Events tied to the same second can enqueue competing revisions, which the worker resolves against GitHub. Installation deletion leaves a permanent tombstone. Repository membership changes can re-enable a removed repository. GitHub's token scope and request-time access checks still govern reads.
 
 Octokit handles App JWT signing and installation token caching. The client refreshes a rejected token once. Requests time out after eight seconds, the read loop has a 45-second deadline and diffs over 16 MiB fail explicitly. Failed network requests use persisted exponential backoff with at most five claims. A 403 or 429 defers other jobs for that installation using the retry or reset headers, with a one-minute fallback. An inaccessible resource or superseded commit ends as `STALE`.
+
+## Diff-only bug reviews
+
+`packages/diff-engine` parses Git file headers and hunk ranges, including the old and new line numbers. Hunk counts must agree with the supplied lines. LEFT locations refer to the old side of GitHub's three-dot comparison and RIGHT to the proposed revision. The engine excludes binary files, dependencies, build output and common generated filenames. Operator exclusions apply to either path of a rename.
+
+`packages/review-engine` selects whole JS/TS hunks in patch order. Diffs above 512 KiB or 20,000 lines are skipped. For smaller diffs, hunks that exceed the remaining context budget are counted as omitted. A run with zero eligible hunks or a cost estimate over the configured ceiling skips the model call. The optional cost estimate uses serialized request bytes plus an allowance for input overhead and the configured output token limit. Actual usage comes from the response.
+
+The bug agent sends a fixed instruction and a separate JSON input containing line records. The OpenAI adapter in `packages/ai` uses strict structured output, no tools, a 30-second timeout and `store: false`. That flag controls response storage at the API. Trace still sends the selected source text to the configured provider. Only the returned findings and their evidence are stored locally.
+
+A candidate needs a changed line within its primary range, a valid diff side and an exact quote of the whole range. Related evidence must match a location in the same request. Duplicate candidates and mismatches are counted by reason. A matching quote establishes where the claim came from. The model's confidence value is an uncalibrated signal.
+
+Immediately before the API call, the worker records a reservation against the active database lease. If it crashes after reserving, the next consumer marks the job failed with `analysis_interrupted`. This can abandon a call that never reached the provider, but protects against a second charge after an ambiguous failure. An explicit HTTP 429 rejection releases the reservation and schedules a bounded retry using the provider delay. Other ambiguous provider failures are terminal. Retrieval still uses its existing retry policy. The lease also guards the transaction that writes findings, usage and terminal status together. An invalidated job cannot save late results.
 
 ## What the status page checks
 

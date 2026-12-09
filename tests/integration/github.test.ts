@@ -1,9 +1,12 @@
+import { readFileSync } from 'node:fs'
+import { analyzeDiff } from '../../packages/review-engine/src/index.js'
+import { openAI } from '../../packages/ai/src/index.js'
 import { execFileSync } from 'node:child_process'
-import { createHmac, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto'
+import { createHash, createHmac, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
-import { acceptDelivery, claimReview, dueReviews, finishReview, openDatabase } from '@trace/database'
+import { acceptDelivery, claimReview, reserveAnalysis, dueReviews, finishReview, openDatabase } from '@trace/database'
 import { readConfig, workerConfig } from '@trace/shared/config'
 import { githubReader } from '../../packages/github/src/client.js'
 import { createApp } from '../../apps/api/src/app.js'
@@ -150,4 +153,66 @@ it('reclaims an expired lease and persists an installation-wide rate limit acros
   expect(await dueReviews(db)).toHaveLength(0)
   expect(await db.gitHubInstallation.findUnique({ where: { id: '104' } })).toMatchObject({ rateLimitedUntil: retryAt })
   await send('installation', { installation: { id: 104 }, action: 'deleted' })
+})
+
+it('persists a diff-only finding through BullMQ and ignores duplicate completion signals', async () => {
+  const payload = pr(105)
+  const patch = readFileSync(new URL('../fixtures/inventory.diff', import.meta.url), 'utf8')
+  const signal = randomUUID()
+  await send('pull_request', payload, signal)
+  const provider = openAI('test-key', 'test-model', async () => Response.json({
+    status: 'completed', model: 'test-snapshot', usage: { input_tokens: 420, output_tokens: 83 },
+    output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ findings: [{
+      path: 'src/inventory.ts', side: 'RIGHT', startLine: 5, endLine: 5, evidence: '  return stock > requested',
+      title: 'Exact-stock reservations fail', severity: 'MEDIUM', description: 'Requesting the available quantity fails.',
+      suggestedFix: 'Use >= instead of >.', confidence: 0.8, related: [],
+    }] }) }] }],
+  }))
+  const generate = vi.spyOn(provider, 'generate')
+  const read = async () => ({ ...fetched, diffText: patch, diffBytes: Buffer.byteLength(patch),
+    diffSha256: createHash('sha256').update(patch).digest('hex') })
+  const close = startReviews(db, env.REDIS_URL, 2, read, () => {}, schema, (diff, reserve) =>
+    analyzeDiff(diff, provider, { contextBytes: 24000, outputTokens: 2048, excludedPaths: [] }, reserve))
+  try {
+    await expect.poll(() => db.finding.count(), { timeout: 10000 }).toBe(1)
+    const analysis = await db.bugAnalysis.findFirstOrThrow({ include: { review: true, findings: true } })
+    expect(analysis).toMatchObject({ model: 'test-snapshot', promptVersion: 'bug-diff-v1', inputTokens: 420,
+      review: { status: 'ANALYZED', headSha: payload.pull_request.head.sha },
+      findings: [{ path: 'src/inventory.ts', startLine: 5, validationStatus: 'EVIDENCE_MATCHED' }] })
+    await send('pull_request', payload, signal)
+    await send('pull_request', payload)
+    expect(await db.reviewJob.count({ where: { reviewId: analysis.reviewId } })).toBe(0)
+    expect(generate).toHaveBeenCalledOnce()
+  } finally { await close() }
+})
+
+it('never repeats an ambiguous paid call after a crash or commits results after cancellation', async () => {
+  await send('pull_request', pr(106))
+  const [job] = await dueReviews(db)
+  const claim = await claimReview(db, job!)
+  expect(await reserveAnalysis(db, claim!)).toBe(true)
+  expect(await reserveAnalysis(db, claim!)).toBe(false)
+  await db.reviewJob.update({ where: { reviewId: job!.reviewId }, data: { availableAt: new Date(0) } })
+  expect(await claimReview(db, job!)).toBeNull()
+  expect(await db.review.findUnique({ where: { id: job!.reviewId } })).toMatchObject({ status: 'FAILED', reason: 'analysis_interrupted' })
+  await send('pull_request', pr(107))
+  const [next] = await dueReviews(db)
+  const active = await claimReview(db, next!)
+  await send('installation', { installation: { id: 107 }, action: 'deleted' })
+  expect(await reserveAnalysis(db, active!)).toBe(false)
+  await finishReview(db, active!, { status: 'SKIPPED', reason: 'context_budget', ...fetched })
+  expect(await db.review.findUnique({ where: { id: next!.reviewId } })).toMatchObject({ status: 'STALE' })
+})
+
+it('releases the model reservation only on a confirmed rate-limit rejection', async () => {
+  await send('pull_request', pr(108))
+  const [job] = await dueReviews(db)
+  const claim = await claimReview(db, job!)
+  expect(await reserveAnalysis(db, claim!)).toBe(true)
+  const retryAt = new Date(Date.now() + 120000)
+  await finishReview(db, claim!, { status: 'RETRY', reason: 'provider_http_429', retryAt, providerRejected: true })
+  expect(await db.reviewJob.findUnique({ where: { reviewId: job!.reviewId } })).toMatchObject({
+    aiStartedAt: null, availableAt: retryAt, lease: null, attempts: 1,
+  })
+  expect(await db.gitHubInstallation.findUnique({ where: { id: '108' } })).toMatchObject({ rateLimitedUntil: null })
 })

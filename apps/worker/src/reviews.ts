@@ -1,22 +1,34 @@
+import { GenerationError, ProviderRateLimit } from '@trace/ai'
+import { analyzeDiff, captureLimit, ReviewError } from '@trace/review-engine'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Queue, Worker } from 'bullmq'
-import { claimReview, dueReviews, finishReview, type Database, type ReviewOutcome } from '@trace/database'
+import { claimReview, reserveAnalysis, dueReviews, finishReview, type Database, type ReviewOutcome } from '@trace/database'
 import { GitHubFailure, type Retrieval } from '@trace/github/client'
 import { reviewMessage, type ReviewMessage } from '@trace/shared/github'
 import { redisOptions } from '@trace/shared/queue'
 
-type ReadReview = (job: ReviewMessage) => Promise<Retrieval>
+type BugReviewer = (diff: string | undefined, reserve: () => Promise<boolean>) => ReturnType<typeof analyzeDiff>
+type ReadReview = (job: ReviewMessage, captureBytes?: number) => Promise<Retrieval>
 
-export async function processReview(db: Database, signal: ReviewMessage, read: ReadReview) {
+export async function processReview(db: Database, signal: ReviewMessage, read: ReadReview, analyze?: BugReviewer) {
   const claim = await claimReview(db, signal)
   if (!claim) return
   let outcome: ReviewOutcome
   try {
-    outcome = { status: 'FETCHED', ...await read(claim.job) }
+    const { diffText, ...metadata } = await read(claim.job, analyze ? captureLimit : 0)
+    outcome = analyze
+      ? { ...metadata, ...await analyze(diffText, () => reserveAnalysis(db, claim)) }
+      : { status: 'FETCHED', ...metadata }
   } catch (error) {
-    outcome = error instanceof GitHubFailure
-      ? { status: error.disposition, reason: error.code, retryAt: error.retryAt }
-      : { status: 'RETRY', reason: 'github_request_failed' }
+    if (error instanceof ProviderRateLimit) {
+      outcome = { status: 'RETRY', reason: error.message, retryAt: error.retryAt, providerRejected: true }
+    } else if (error instanceof ReviewError || error instanceof GenerationError) {
+      outcome = { status: 'FAILED', reason: error.message }
+    } else if (error instanceof GitHubFailure) {
+      outcome = { status: error.disposition, reason: error.code, retryAt: error.retryAt }
+    } else {
+      outcome = { status: 'RETRY', reason: 'github_request_failed' }
+    }
   }
   await finishReview(db, claim, outcome)
 }
@@ -33,11 +45,11 @@ export async function dispatchReviews(db: Database, enqueue: (job: ReviewMessage
 }
 
 export function startReviews(db: Database, address: string, concurrency: number, read: ReadReview,
-  report: (event: string) => void, queueName = 'trace-github-reviews') {
+  report: (event: string) => void, queueName = 'trace-github-reviews', analyze?: BugReviewer) {
   const consumer = new Worker(queueName, async task => {
     const signal = reviewMessage.parse(task.data)
     if (task.name !== 'fetch' || task.id !== signal.reviewId) throw new Error('Invalid review job')
-    await processReview(db, signal, read)
+    await processReview(db, signal, read, analyze)
   }, { connection: redisOptions(address, 'worker'), concurrency })
   consumer.on('error', () => report('reviews.redis_error'))
   consumer.on('failed', () => report('reviews.job_error'))

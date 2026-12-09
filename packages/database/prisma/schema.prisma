@@ -63,6 +63,8 @@ enum ReviewStatus {
   PENDING
   FETCHING
   FETCHED
+  ANALYZED
+  SKIPPED
   STALE
   FAILED
 }
@@ -81,6 +83,7 @@ model Review {
   createdAt     DateTime     @default(now()) @db.Timestamptz(3)
   updatedAt     DateTime     @updatedAt @db.Timestamptz(3)
   pullRequest   PullRequest  @relation(fields: [pullRequestId], references: [id])
+  analysis      BugAnalysis?
   job           ReviewJob?
 
   @@unique([pullRequestId, baseSha, headSha, configVersion])
@@ -88,12 +91,52 @@ model Review {
 
 // The pending row is also the transactional outbox entry.
 model ReviewJob {
-  reviewId       String   @id @db.Uuid
-  availableAt    DateTime @default(now()) @db.Timestamptz(3)
-  nextDispatchAt DateTime @default(now()) @db.Timestamptz(3)
-  attempts       Int      @default(0)
-  lease          String?  @db.Uuid
-  review         Review   @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  reviewId       String    @id @db.Uuid
+  availableAt    DateTime  @default(now()) @db.Timestamptz(3)
+  nextDispatchAt DateTime  @default(now()) @db.Timestamptz(3)
+  attempts       Int       @default(0)
+  aiStartedAt    DateTime? @db.Timestamptz(3)
+  lease          String?   @db.Uuid
+  review         Review    @relation(fields: [reviewId], references: [id], onDelete: Cascade)
 
   @@index([nextDispatchAt, availableAt])
+}
+
+model BugAnalysis {
+  reviewId         String    @id @db.Uuid
+  provider         String
+  model            String
+  promptVersion    String
+  inputTokens      Int
+  outputTokens     Int
+  estimatedCostUsd Float?
+  includedHunks    Int
+  omittedHunks     Int
+  excludedFiles    Int
+  rejectedCount    Int
+  rejected         Json
+  review           Review    @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  findings         Finding[]
+}
+
+model Finding {
+  id                  String      @id @default(uuid()) @db.Uuid
+  reviewId            String      @db.Uuid
+  agent               String      @default("BUG")
+  severity            String
+  title               String
+  description         String
+  path                String
+  startLine           Int
+  endLine             Int
+  side                String
+  evidence            String
+  related             Json
+  suggestedFix        String
+  confidence          Float
+  validationStatus    String      @default("EVIDENCE_MATCHED")
+  validationRationale String      @default("Quoted lines match the supplied diff. Semantic validity has not been assessed.")
+  analysis            BugAnalysis @relation(fields: [reviewId], references: [reviewId], onDelete: Cascade)
+
+  @@index([reviewId])
 }

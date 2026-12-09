@@ -16,6 +16,7 @@
     "./runtime": "./src/runtime.ts",
     "./queue": "./src/queue.ts",
     "./status": "./src/status.ts",
-    "./github": "./src/github.ts"
+    "./github": "./src/github.ts",
+    "./analysis": "./src/analysis.ts"
   }
 }

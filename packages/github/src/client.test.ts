@@ -57,3 +57,12 @@ it('treats a missing installation or inaccessible repository as stale', async ()
   const { read } = fixture([new Response(null, { status: 404 })])
   await expect(read(job)).rejects.toMatchObject({ code: 'resource_unavailable', disposition: 'STALE' })
 })
+it('captures the complete immutable diff only within the requested analysis budget', async () => {
+  const patch = 'complete diff'
+  for (const limit of [patch.length - 1, patch.length]) {
+    const { read } = fixture([metadata(), new Response(patch), metadata()])
+    const result = await read(job, limit)
+    expect(result.diffBytes).toBe(patch.length)
+    expect(result.diffText).toBe(limit === patch.length ? patch : undefined)
+  }
+})

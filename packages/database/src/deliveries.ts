@@ -66,8 +66,9 @@ async function acceptPull(tx: Tx, event: Extract<GitHubEvent, { kind: 'pull_requ
     where: { pullRequestId_baseSha_headSha_configVersion: revision },
     create: revision, update: {},
   })
-  if (review.status === 'FETCHED' && event.action !== 'reopened' && pr.state !== 'closed') return
+  if (['FETCHED', 'ANALYZED', 'SKIPPED'].includes(review.status) && event.action !== 'reopened' && pr.state !== 'closed') return
   if (!await tx.reviewJob.findUnique({ where: { reviewId: review.id } })) {
+    await tx.bugAnalysis.deleteMany({ where: { reviewId: review.id } })
     await tx.review.update({ where: { id: review.id }, data: {
       status: 'PENDING', reason: null, diffSha256: null, diffBytes: null, title: null,
     } })

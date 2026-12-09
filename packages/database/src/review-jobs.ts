@@ -1,3 +1,4 @@
+import type { Analysis } from '@trace/shared/analysis'
 import { randomUUID } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
 import type { ReviewMessage } from '@trace/shared/github'
@@ -41,9 +42,9 @@ export async function claimReview(db: Database, signal: ReviewMessage) {
     const installation = await tx.gitHubInstallation.findUniqueOrThrow({ where: { id: job.installationId } })
     if (!pending.review.pullRequest.repository.enabled || installation.status !== 'ACTIVE') return null
     if (installation.rateLimitedUntil && installation.rateLimitedUntil > new Date()) return null
-    if (pending.attempts >= 5) {
+    if (pending.aiStartedAt || pending.attempts >= 5) {
       await tx.reviewJob.delete({ where: { reviewId: job.reviewId } })
-      await tx.review.update({ where: { id: job.reviewId }, data: { status: 'FAILED', reason: 'attempts_exhausted' } })
+      await tx.review.update({ where: { id: job.reviewId }, data: { status: 'FAILED', reason: pending.aiStartedAt ? 'analysis_interrupted' : 'attempts_exhausted' } })
       return null
     }
     const lease = randomUUID()
@@ -56,29 +57,46 @@ export async function claimReview(db: Database, signal: ReviewMessage) {
 }
 
 type Claim = NonNullable<Awaited<ReturnType<typeof claimReview>>>
+export async function reserveAnalysis(db: Database, claim: Claim) {
+  const updated = await db.reviewJob.updateMany({ where: {
+    reviewId: claim.job.reviewId, lease: claim.lease, availableAt: { gt: new Date() }, aiStartedAt: null,
+  }, data: { aiStartedAt: new Date() } })
+  return updated.count === 1
+}
+
 export type ReviewOutcome =
+  | { status: 'ANALYZED', title: string, diffSha256: string, diffBytes: number, analysis: Analysis }
+  | { status: 'SKIPPED', title: string, diffSha256: string, diffBytes: number, reason: string }
   | { status: 'FETCHED', title: string, diffSha256: string, diffBytes: number }
   | { status: 'STALE' | 'FAILED', reason: string }
-  | { status: 'RETRY', reason: string, retryAt?: Date | undefined }
+  | { status: 'RETRY', reason: string, retryAt?: Date | undefined, providerRejected?: true }
 
 export async function finishReview(db: Database, claim: Claim, outcome: ReviewOutcome) {
   const { job, lease, attempt } = claim
   await db.$transaction(async tx => {
     await lockInstallation(tx, job.installationId)
-    const where = { reviewId: job.reviewId, lease }
+    const where = { reviewId: job.reviewId, lease, availableAt: { gt: new Date() } }
     if (!await tx.reviewJob.findFirst({ where })) return
-    if (outcome.status === 'RETRY' && outcome.retryAt) {
+    if (outcome.status === 'RETRY' && !outcome.providerRejected && outcome.retryAt) {
       await tx.gitHubInstallation.updateMany({ where: { id: job.installationId,
         OR: [{ rateLimitedUntil: null }, { rateLimitedUntil: { lt: outcome.retryAt } }],
       }, data: { rateLimitedUntil: outcome.retryAt } })
     }
     if (outcome.status === 'RETRY' && attempt < 5) {
       const next = new Date(Math.max(outcome.retryAt?.getTime() ?? 0, Date.now() + 1000 * 2 ** (attempt - 1)))
-      await tx.reviewJob.updateMany({ where, data: { lease: null, availableAt: next, nextDispatchAt: next } })
+      await tx.reviewJob.updateMany({ where, data: { lease: null, availableAt: next, nextDispatchAt: next, ...(outcome.providerRejected && { aiStartedAt: null }) } })
       await tx.review.update({ where: { id: job.reviewId }, data: { status: 'PENDING', reason: outcome.reason } })
       return
     }
     await tx.reviewJob.deleteMany({ where })
+    if (outcome.status === 'ANALYZED') {
+      const { analysis, ...metadata } = outcome
+      const { findings, ...run } = analysis
+      await tx.review.update({ where: { id: job.reviewId }, data: {
+        ...metadata, analysis: { create: { ...run, findings: { create: findings } } },
+      } })
+      return
+    }
     const data = outcome.status === 'RETRY' ? { status: 'FAILED' as const, reason: outcome.reason } : outcome
     await tx.review.update({ where: { id: job.reviewId }, data })
   })

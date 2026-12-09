@@ -1,3 +1,5 @@
+import { openAI } from '@trace/ai'
+import { analyzeDiff } from '@trace/review-engine'
 import { readFile } from 'node:fs/promises'
 import { createPrivateKey } from 'node:crypto'
 import { githubReader } from '@trace/github/client'
@@ -31,10 +33,19 @@ worker.on('ready', () => log.info({ queue: queueName }, 'worker.ready'))
 worker.on('completed', (job) => log.info({ id: job.id }, 'job.completed'))
 worker.on('failed', (job) => log.warn({ attempts: job?.attemptsMade }, 'job.failed'))
 worker.on('error', () => log.error('worker.connection_error'))
+const provider = env.OPENAI_API_KEY && env.OPENAI_REVIEW_MODEL ? openAI(env.OPENAI_API_KEY, env.OPENAI_REVIEW_MODEL) : null
+const limits = {
+  contextBytes: env.REVIEW_CONTEXT_BYTES, outputTokens: env.REVIEW_OUTPUT_TOKENS, excludedPaths: env.REVIEW_EXCLUDE_PATHS,
+  pricing: env.REVIEW_MAX_COST_USD && env.REVIEW_INPUT_USD_PER_MTOK && env.REVIEW_OUTPUT_USD_PER_MTOK ? {
+    input: env.REVIEW_INPUT_USD_PER_MTOK, output: env.REVIEW_OUTPUT_USD_PER_MTOK, maxCost: env.REVIEW_MAX_COST_USD,
+  } : undefined,
+}
+const analyze = provider ? (diff: string | undefined, reserve: () => Promise<boolean>) =>
+  analyzeDiff(diff, provider, limits, reserve) : undefined
 const stopReviews = readReview
-  ? startReviews(db, env.REDIS_URL, env.WORKER_CONCURRENCY, readReview, event => log.warn(event))
+  ? startReviews(db, env.REDIS_URL, env.WORKER_CONCURRENCY, readReview, event => log.warn(event), undefined, analyze)
   : undefined
-log.info({ enabled: Boolean(stopReviews) }, 'reviews.configured')
+log.info({ enabled: Boolean(stopReviews), bugAnalysis: Boolean(analyze && stopReviews) }, 'reviews.configured')
 onShutdown(log, async () => {
   await Promise.all([worker.close(), stopReviews?.()])
   await db.$disconnect()
