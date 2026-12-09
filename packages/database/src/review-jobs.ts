@@ -7,7 +7,7 @@ import { lockInstallation } from './deliveries.js'
 
 const withRepository = { pullRequest: { include: { repository: true } } } as const
 type StoredReview = Prisma.ReviewGetPayload<{ include: typeof withRepository }>
-function message(review: StoredReview): ReviewMessage {
+export function message(review: StoredReview): ReviewMessage {
   const { repository, number } = review.pullRequest
   if (review.configVersion !== 1) throw new Error('Unsupported review configuration')
   return {
@@ -57,6 +57,11 @@ export async function claimReview(db: Database, signal: ReviewMessage) {
 }
 
 type Claim = NonNullable<Awaited<ReturnType<typeof claimReview>>>
+export async function activeAnalysis(db: Database, claim: Claim) {
+  return Boolean(await db.reviewJob.findFirst({ where: {
+    reviewId: claim.job.reviewId, lease: claim.lease, availableAt: { gt: new Date() },
+  }, select: { reviewId: true } }))
+}
 export async function reserveAnalysis(db: Database, claim: Claim) {
   const updated = await db.reviewJob.updateMany({ where: {
     reviewId: claim.job.reviewId, lease: claim.lease, availableAt: { gt: new Date() }, aiStartedAt: null,
@@ -65,7 +70,7 @@ export async function reserveAnalysis(db: Database, claim: Claim) {
 }
 
 export type ReviewOutcome =
-  | { status: 'ANALYZED', title: string, diffSha256: string, diffBytes: number, analysis: Analysis }
+  | { status: 'ANALYZED', title: string, diffSha256: string, diffBytes: number, analysis: Analysis, publish?: boolean }
   | { status: 'SKIPPED', title: string, diffSha256: string, diffBytes: number, reason: string }
   | { status: 'FETCHED', title: string, diffSha256: string, diffBytes: number }
   | { status: 'STALE' | 'FAILED', reason: string }
@@ -90,10 +95,10 @@ export async function finishReview(db: Database, claim: Claim, outcome: ReviewOu
     }
     await tx.reviewJob.deleteMany({ where })
     if (outcome.status === 'ANALYZED') {
-      const { analysis, ...metadata } = outcome
+      const { analysis, publish, ...metadata } = outcome
       const { findings, ...run } = analysis
       await tx.review.update({ where: { id: job.reviewId }, data: {
-        ...metadata, analysis: { create: { ...run, findings: { create: findings } } },
+        ...metadata, ...(publish && { publication: { create: {} } }), analysis: { create: { ...run, findings: { create: findings } } },
       } })
       return
     }

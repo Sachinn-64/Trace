@@ -2,7 +2,7 @@
 
 *Beyond diffs. Before failures.*
 
-AI-assisted review for JavaScript and TypeScript pull requests. Each saved finding quotes the changed code.
+AI-assisted review for JavaScript and TypeScript pull requests. Trace checks findings against the diff and can post them inline on GitHub.
 
 ![An inventory fixture changes >= to >. Trace matches a finding about exact-stock orders to line 5 of the diff.](docs/assets/review-workflow.gif)
 
@@ -34,4 +34,4 @@ Open the [status page](http://127.0.0.1:3000). Run `pnpm job:smoke` in another t
 
 </details>
 
-[Setup guide](docs/setup.md) · [Connect GitHub](docs/setup.md#connect-a-github-app) · [Enable AI review](docs/setup.md#enable-the-bug-reviewer) · [Architecture](docs/architecture.md) · [Roadmap](docs/roadmap.md)
+[Setup guide](docs/setup.md) · [Connect GitHub](docs/setup.md#connect-a-github-app) · [Enable AI review](docs/setup.md#enable-the-bug-reviewer) · [Publish reviews](docs/setup.md#publish-to-github) · [Architecture](docs/architecture.md) · [Roadmap](docs/roadmap.md)

@@ -63,3 +63,31 @@ it('keeps provider refusal and HTTP failures out of review results and error mes
   const limited = openAI('fixture', 'test-model', async () => new Response('sensitive body', { status: 429 }))
   await expect(analyzeDiff(diff, limited, limits, async () => true)).rejects.toThrow(/^provider_http_429$/)
 })
+
+const supported = { index: 0, decision: 'SUPPORTED', changedLine: 5, quote: finding.evidence,
+  rationale: 'The equality case now returns false.' }
+it.each([
+  [supported, 'SUPPORTED'],
+  [{ ...supported, decision: 'REJECTED', rationale: 'The diff does not establish the inventory policy.' }, 'REJECTED'],
+  [{ ...supported, changedLine: 4 }, 'INCONCLUSIVE'],
+  [{ ...supported, quote: 'return true' }, 'INCONCLUSIVE'],
+  [{ ...supported, index: 1 }, 'INCONCLUSIVE'],
+])('independently validates a diff-matched claim (%j)', async (verdict, status) => {
+  const generate = vi.fn().mockResolvedValueOnce({ value: { findings: [finding] }, model: 'generator', inputTokens: 12, outputTokens: 300 })
+    .mockResolvedValueOnce({ value: { verdicts: [verdict] }, model: 'verifier', inputTokens: 42, outputTokens: 100 })
+  const result = await analyzeDiff(diff, { name: 'test', generate }, limits, async () => true, async () => true)
+  expect(result).toMatchObject({ analysis: { validationModel: 'verifier', validationPrompt: 'bug-validation-v1',
+    validationInputTokens: 42, validationOutputTokens: 100, findings: [{ validationStatus: status,
+      ...(status === 'SUPPORTED' && { validationLine: 5 }) }] } })
+  expect(generate.mock.calls[1]?.[0].maxOutputTokens).toBe(limits.outputTokens - 300)
+})
+
+it('preserves the original result and withholds claims when the validator fails or loses its lease', async () => {
+  for (const active of [true, false]) {
+    const generate = vi.fn().mockResolvedValueOnce({ value: { findings: [finding] }, model: 'generator', inputTokens: 20, outputTokens: 30 })
+      .mockRejectedValueOnce(new Error('unavailable'))
+    const result = await analyzeDiff(diff, { name: 'test', generate }, limits, async () => true, async () => active)
+    expect(result).toMatchObject({ analysis: { findings: [{ validationStatus: 'INCONCLUSIVE' }], outputTokens: 30 } })
+    expect(generate).toHaveBeenCalledTimes(active ? 2 : 1)
+  }
+})

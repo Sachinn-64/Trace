@@ -84,6 +84,7 @@ model Review {
   updatedAt     DateTime     @updatedAt @db.Timestamptz(3)
   pullRequest   PullRequest  @relation(fields: [pullRequestId], references: [id])
   analysis      BugAnalysis?
+  publication   Publication?
   job           ReviewJob?
 
   @@unique([pullRequestId, baseSha, headSha, configVersion])
@@ -103,20 +104,24 @@ model ReviewJob {
 }
 
 model BugAnalysis {
-  reviewId         String    @id @db.Uuid
-  provider         String
-  model            String
-  promptVersion    String
-  inputTokens      Int
-  outputTokens     Int
-  estimatedCostUsd Float?
-  includedHunks    Int
-  omittedHunks     Int
-  excludedFiles    Int
-  rejectedCount    Int
-  rejected         Json
-  review           Review    @relation(fields: [reviewId], references: [id], onDelete: Cascade)
-  findings         Finding[]
+  reviewId               String    @id @db.Uuid
+  provider               String
+  model                  String
+  promptVersion          String
+  inputTokens            Int
+  outputTokens           Int
+  estimatedCostUsd       Float?
+  includedHunks          Int
+  omittedHunks           Int
+  excludedFiles          Int
+  rejectedCount          Int
+  validationModel        String?
+  validationPrompt       String?
+  validationInputTokens  Int       @default(0)
+  validationOutputTokens Int       @default(0)
+  rejected               Json
+  review                 Review    @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  findings               Finding[]
 }
 
 model Finding {
@@ -134,9 +139,36 @@ model Finding {
   related             Json
   suggestedFix        String
   confidence          Float
+  validationLine      Int?
   validationStatus    String      @default("EVIDENCE_MATCHED")
   validationRationale String      @default("Quoted lines match the supplied diff. Semantic validity has not been assessed.")
   analysis            BugAnalysis @relation(fields: [reviewId], references: [reviewId], onDelete: Cascade)
 
   @@index([reviewId])
+}
+
+enum PublicationStatus {
+  READY
+  SENDING
+  PUBLISHED
+  FAILED
+  UNCERTAIN
+  STALE
+}
+
+model Publication {
+  id             String            @id @default(uuid()) @db.Uuid
+  reviewId       String            @unique @db.Uuid
+  review         Review            @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  status         PublicationStatus @default(READY)
+  availableAt    DateTime          @default(now()) @db.Timestamptz(3)
+  lease          String?           @db.Uuid
+  attempts       Int               @default(0)
+  intent         Boolean           @default(false)
+  remoteReviewId String?
+  remoteCheckId  String?
+  reason         String?
+  updatedAt      DateTime          @updatedAt @db.Timestamptz(3)
+
+  @@index([status, availableAt])
 }

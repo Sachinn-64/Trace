@@ -10,7 +10,10 @@ import { acceptDelivery, claimReview, reserveAnalysis, dueReviews, finishReview,
 import { readConfig, workerConfig } from '@trace/shared/config'
 import { githubReader } from '../../packages/github/src/client.js'
 import { createApp } from '../../apps/api/src/app.js'
-import { dispatchReviews, startReviews } from '../../apps/worker/src/reviews.js'
+import { dispatchReviews, processReview, startReviews } from '../../apps/worker/src/reviews.js'
+
+import { publishNext } from '../../apps/worker/src/publication.js'
+import { githubPublisher } from '../../packages/github/src/publication.js'
 
 const env = readConfig(workerConfig)
 const schema = 'test_github_' + randomBytes(8).toString('hex')
@@ -215,4 +218,126 @@ it('releases the model reservation only on a confirmed rate-limit rejection', as
     aiStartedAt: null, availableAt: retryAt, lease: null, attempts: 1,
   })
   expect(await db.gitHubInstallation.findUnique({ where: { id: '108' } })).toMatchObject({ rateLimitedUntil: null })
+})
+
+const patch = readFileSync(new URL('../fixtures/inventory.diff', import.meta.url), 'utf8')
+const pem = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+
+async function preparePublication(installation: number, supported = true) {
+  await send('pull_request', pr(installation))
+  const job = (await dueReviews(db)).find(j => j.installationId === String(installation))!
+  const finding = { path: 'src/inventory.ts', side: 'RIGHT', startLine: 5, endLine: 5, evidence: '  return stock > requested',
+    title: 'Exact-stock reservations fail', severity: 'MEDIUM', description: 'The equality case returns false.',
+    suggestedFix: 'Restore the inclusive comparison.', confidence: 0.8, related: [] }
+  const generate = vi.fn()
+    .mockResolvedValueOnce({ model: 'fixture', inputTokens: 20, outputTokens: 40, value: { findings: [finding] } })
+    .mockResolvedValueOnce({ model: 'fixture', inputTokens: 35, outputTokens: 24, value: { verdicts: [{
+      index: 0, decision: supported ? 'SUPPORTED' : 'INCONCLUSIVE', rationale: 'Fixture assessment.',
+      changedLine: 5, quote: finding.evidence,
+    }] } })
+  await processReview(db, job, async () => ({ ...fetched, diffText: patch }),
+    (diff, reserve, active) => analyzeDiff(diff, { name: 'test', generate },
+      { contextBytes: 24000, outputTokens: 2048, excludedPaths: [] }, reserve, active), true)
+  expect(generate).toHaveBeenCalledTimes(2)
+  const where = { reviewId: job.reviewId }
+  return { job, state: () => db.publication.findUniqueOrThrow({ where }),
+    due: () => db.publication.update({ where, data: { availableAt: new Date(0) } }) }
+}
+
+function publisherFor(installation: number, handle: typeof fetch, currentHead?: () => string) {
+  const payload = pr(installation)
+  return githubPublisher('11', pem, async (url, init) => {
+    const path = new URL(String(url)).pathname
+    if (path.endsWith('/access_tokens')) return Response.json({ token: 'fixture-token',
+      expires_at: new Date(Date.now() + 3600000).toISOString(), permissions: { checks: 'write', pull_requests: 'write' } })
+    if (path === '/app') return Response.json({ id: 11, slug: 'trace-fixture' })
+    if (path.endsWith('/pulls/5')) {
+      if (new Headers(init?.headers).get('accept')?.includes('diff')) return new Response(patch)
+      return Response.json({ ...payload.pull_request, head: { sha: currentHead?.() ?? payload.pull_request.head.sha },
+        number: 5, title: 'Test reservation behavior' })
+    }
+    return handle(url, init)
+  })
+}
+
+it('recovers both accepted writes after losing their responses and preserves remote IDs across redelivery', async () => {
+  const review = await preparePublication(109)
+  let reviewBody = '', externalId = ''
+  const connect = publisherFor(109, async (url, init) => {
+    const isReview = String(url).includes('/reviews')
+    if (init?.method === 'POST') {
+      const body = JSON.parse(String(init.body))
+      if (isReview) {
+        expect(reviewBody).toBe('')
+        expect(body.comments).toMatchObject([{ path: 'src/inventory.ts', side: 'RIGHT', line: 5 }])
+        reviewBody = body.body
+      } else {
+        expect(externalId).toBe('')
+        expect(body.output.annotations).toMatchObject([{ start_line: 5, annotation_level: 'notice' }])
+        externalId = body.external_id
+      }
+      throw new Error('Lost response after remote acceptance')
+    }
+    return isReview ? Response.json([{ id: 70, body: reviewBody, user: { login: 'trace-fixture[bot]' },
+      commit_id: review.job.headSha, state: 'COMMENTED' }]) : Response.json({ check_runs: [
+      { id: 71, head_sha: review.job.headSha, app: { id: 11 }, external_id: externalId },
+    ] })
+  })
+  await publishNext(db, connect)
+  expect(await review.state()).toMatchObject({ status: 'READY', intent: true, remoteReviewId: null })
+  await review.due()
+  await publishNext(db, connect)
+  expect(await review.state()).toMatchObject({ status: 'READY', intent: false, remoteReviewId: '70' })
+  await publishNext(db, connect)
+  expect(await review.state()).toMatchObject({ intent: true, remoteCheckId: null })
+  await review.due()
+  await publishNext(db, connect)
+  await send('pull_request', pr(109))
+  expect(await review.state()).toMatchObject({ status: 'PUBLISHED', remoteReviewId: '70', remoteCheckId: '71' })
+  expect(await publishNext(db, connect)).toBe(false)
+})
+
+it('checks the live head again after resolving inline locations and before writing', async () => {
+  const review = await preparePublication(110)
+  const handle = vi.fn(async () => Response.json({ id: 1 }))
+  let reads = 0
+  const connect = publisherFor(110, handle, () => ++reads === 1 ? review.job.headSha : 'c'.repeat(40))
+  await publishNext(db, connect)
+  expect(reads).toBe(2)
+  expect(handle).not.toHaveBeenCalled()
+  expect(await review.state()).toMatchObject({ status: 'STALE', intent: false, reason: 'revision_changed' })
+})
+
+it('summarizes withheld claims and stops after repeated inconclusive delivery lookups', async () => {
+  const review = await preparePublication(111, false)
+  let writes = 0
+  const connect = publisherFor(111, async (_url, init) => {
+    if (init?.method === 'POST') {
+      writes++
+      const body = JSON.parse(String(init.body))
+      expect(body.comments).toEqual([])
+      expect(body.body).toContain('Withheld after claim validation: 1')
+      throw new Error('Ambiguous delivery')
+    }
+    return Response.json([])
+  })
+  for (let attempt = 1; attempt <= 6; attempt++) {
+    await review.due()
+    await publishNext(db, connect)
+  }
+  expect(writes).toBe(1)
+  expect(await review.state()).toMatchObject({ status: 'UNCERTAIN', attempts: 6, intent: true })
+  expect(await publishNext(db, connect)).toBe(false)
+})
+
+it('cancels a partially published revision on push and preserves its confirmed review ID', async () => {
+  const review = await preparePublication(112)
+  const handle = vi.fn(async () => Response.json({ id: 78 }))
+  const connect = publisherFor(112, handle)
+  await publishNext(db, connect)
+  expect(await review.state()).toMatchObject({ status: 'READY', remoteReviewId: '78' })
+  await send('pull_request', pr(112, 'synchronize', 'c', '2026-12-01T01:01:00Z'))
+  expect(await review.state()).toMatchObject({ status: 'STALE', reason: 'revision_changed', remoteCheckId: null })
+  expect(await publishNext(db, connect)).toBe(false)
+  expect(handle).toHaveBeenCalledOnce()
 })

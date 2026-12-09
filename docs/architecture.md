@@ -36,6 +36,14 @@ A candidate needs a changed line within its primary range, a valid diff side and
 
 Immediately before the API call, the worker records a reservation against the active database lease. If it crashes after reserving, the next consumer marks the job failed with `analysis_interrupted`. This can abandon a call that never reached the provider, but protects against a second charge after an ambiguous failure. An explicit HTTP 429 rejection releases the reservation and schedules a bounded retry using the provider delay. Other ambiguous provider failures are terminal. Retrieval still uses its existing retry policy. The lease also guards the transaction that writes findings, usage and terminal status together. An invalidated job cannot save late results.
 
+## Validation and GitHub delivery
+
+In validate and publish modes, Trace reserves part of the output-token budget for a second request to the configured model. The validator receives the candidate claims and previously selected hunks from the cited files. It looks for a triggering case, an evidenced contract, impact and a fix. A supported verdict must identify a changed line whose text matches the reviewed side. Trace records the rationale, prompt and model versions, separate token counts and combined estimated cost. This pass still depends on the model and the available patch context.
+
+Publish mode inserts a `Publication` row in the transaction that saves the analysis. A worker polls that table and claims one stage using a 90-second lease. The first stage posts a single COMMENT review with the summary and at most five distinct inline locations ordered by severity. The second posts a completed neutral Check. Only RIGHT-side findings produce annotations since the Check belongs to the head commit. Both requests name the exact reviewed SHA. Before each write the worker checks the open PR and both SHAs, verifies the locations against GitHub's current PR diff, then checks the PR again. GitHub can advance the branch between that final read and the write. Pinning the payload keeps it attached to the reviewed revision.
+
+Before sending a POST the worker records its intent. A confirmed result saves the remote ID. If the process dies or the response is lost, the next worker searches the App's reviews for its hidden publication marker or its Checks for the external ID and SHA. A definitive rejection can retry according to its status and rate-limit headers. An ambiguous write gets lookup attempts only. After six unsuccessful attempts the worker records the unresolved outcome for inspection. This can leave a publication incomplete if the worker crashed before sending. The separate review and Check IDs allow recovery after either stage.
+
 ## What the status page checks
 
 | Endpoint | Check |

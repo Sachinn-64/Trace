@@ -1,3 +1,5 @@
+import { githubPublisher } from '@trace/github/publication'
+import { startPublisher } from './publication.js'
 import { openAI } from '@trace/ai'
 import { analyzeDiff } from '@trace/review-engine'
 import { readFile } from 'node:fs/promises'
@@ -13,17 +15,18 @@ import { processor } from './processor.js'
 
 const env = readConfig(workerConfig)
 const log = createLogger('worker', env.LOG_LEVEL)
-async function loadReader() {
+async function loadGitHub() {
   if (!env.GITHUB_APP_ID || !env.GITHUB_PRIVATE_KEY_PATH) return null
   try {
     const pem = await readFile(env.GITHUB_PRIVATE_KEY_PATH, 'utf8')
     if (createPrivateKey(pem).asymmetricKeyType !== 'rsa') throw new Error()
-    return githubReader(env.GITHUB_APP_ID, pem)
+    return { read: githubReader(env.GITHUB_APP_ID, pem),
+      publish: env.REVIEW_DELIVERY === 'publish' ? githubPublisher(env.GITHUB_APP_ID, pem) : null }
   } catch {
     throw new Error('Invalid GitHub App private key')
   }
 }
-const readReview = await loadReader()
+const github = await loadGitHub()
 const db = openDatabase(env.DATABASE_URL)
 const worker = new Worker(queueName, processor(db), {
   connection: redisOptions(env.REDIS_URL, 'worker'),
@@ -40,13 +43,14 @@ const limits = {
     input: env.REVIEW_INPUT_USD_PER_MTOK, output: env.REVIEW_OUTPUT_USD_PER_MTOK, maxCost: env.REVIEW_MAX_COST_USD,
   } : undefined,
 }
-const analyze = provider ? (diff: string | undefined, reserve: () => Promise<boolean>) =>
-  analyzeDiff(diff, provider, limits, reserve) : undefined
-const stopReviews = readReview
-  ? startReviews(db, env.REDIS_URL, env.WORKER_CONCURRENCY, readReview, event => log.warn(event), undefined, analyze)
+const analyze = provider ? (diff: string | undefined, reserve: () => Promise<boolean>, active: () => Promise<boolean>) =>
+  analyzeDiff(diff, provider, limits, reserve, env.REVIEW_DELIVERY === 'off' ? undefined : active) : undefined
+const stopReviews = github
+  ? startReviews(db, env.REDIS_URL, env.WORKER_CONCURRENCY, github.read, event => log.warn(event), undefined, analyze, Boolean(github.publish))
   : undefined
-log.info({ enabled: Boolean(stopReviews), bugAnalysis: Boolean(analyze && stopReviews) }, 'reviews.configured')
+const stopPublisher = github?.publish ? startPublisher(db, github.publish, () => log.error('publication.poll_failed')) : undefined
+log.info({ delivery: env.REVIEW_DELIVERY, enabled: Boolean(stopReviews), bugAnalysis: Boolean(analyze && stopReviews) }, 'reviews.configured')
 onShutdown(log, async () => {
-  await Promise.all([worker.close(), stopReviews?.()])
+  await Promise.all([worker.close(), stopReviews?.(), stopPublisher?.()])
   await db.$disconnect()
 })

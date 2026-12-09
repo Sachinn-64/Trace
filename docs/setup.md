@@ -61,12 +61,12 @@ Use your configured database name and user if you changed the defaults. `FETCHED
 
 Configure the GitHub App first. In the worker environment, set `OPENAI_API_KEY` and `OPENAI_REVIEW_MODEL` together. Choose a model available to your API project that supports structured outputs on the Responses API. Enabling these settings allows this worker to send eligible diff hunks from its connected repositories to OpenAI. Without them it keeps the fetch-only workflow. [Structured outputs](https://developers.openai.com/api/docs/guides/structured-outputs)
 
-Run `pnpm db:migrate`, restart the worker and open or update a JS/TS PR. Existing completed reviews aren't backfilled. A scheduled review can finish as `FETCHED` (retrieval only), `ANALYZED` (model response processed), `SKIPPED` (no eligible input or over budget), `STALE` or `FAILED`. A successful AI run can have zero findings. Results are local to Trace.
+Run `pnpm db:migrate`, restart the worker and open or update a JS/TS PR. Existing completed reviews aren't backfilled. A scheduled review can finish as `FETCHED` (retrieval only), `ANALYZED` (model response processed), `SKIPPED` (no eligible input or over budget), `STALE` or `FAILED`. A successful AI run can have zero findings. By default, results stay in PostgreSQL.
 
 | Worker setting | Effect |
 | --- | --- |
 | `REVIEW_CONTEXT_BYTES` | Maximum serialized diff context per request. Defaults to 24,000 bytes. |
-| `REVIEW_OUTPUT_TOKENS` | Maximum generated tokens. Defaults to 2,048. |
+| `REVIEW_OUTPUT_TOKENS` | Total generated-token budget across bug detection and validation. Defaults to 2,048. |
 | `REVIEW_EXCLUDE_PATHS` | Comma-separated files or directory prefixes, relative to the repository root. Applies to both sides of renames. |
 | `REVIEW_INPUT_USD_PER_MTOK`, `REVIEW_OUTPUT_USD_PER_MTOK`, `REVIEW_MAX_COST_USD` | Optional estimated spending ceiling per run. Set all three using your model's input and output rates per million tokens. |
 
@@ -76,7 +76,21 @@ Use the local PostgreSQL database to inspect the lines and evidence for a review
 docker compose exec postgres psql -U trace -d trace -c 'SELECT "reviewId", severity, path, "startLine", title, evidence FROM "Finding" ORDER BY "reviewId", path, "startLine"'
 ```
 
-`BugAnalysis` records the model snapshot reported by the provider, prompt version, token usage, coverage in hunks and reasons that candidates were dropped. `EVIDENCE_MATCHED` means the quoted lines matched the selected diff. Semantic validation and GitHub publishing are planned for Phase 4.
+`BugAnalysis` records the model snapshot reported by the provider, prompt version, token usage, coverage in hunks and reasons that candidates were dropped. `EVIDENCE_MATCHED` means the quoted lines matched the selected diff. Set `REVIEW_DELIVERY=validate` to have the worker assess each matching claim in a second model call. Inspect `Finding.validationStatus`, `validationLine` and `validationRationale` for the decision. A missing answer, insufficient context or an exhausted budget withholds the finding.
+
+## Publish to GitHub
+
+1. Give the GitHub App **Pull requests: Read and write** and **Checks: Read and write**. Keep **Contents: Read-only** for retrieval. Approve the permission update on the installation.
+2. Set `REVIEW_DELIVERY=publish` alongside the existing GitHub and OpenAI worker settings. Restart every worker with the same configuration. Use `off` for the original single-pass reviewer or `validate` for local validation.
+3. Open or update a JS/TS PR. An analyzed revision receives a summary and up to five inline findings, followed by a neutral **Trace review** Check. A summary with zero comments reports how much of the diff was reviewed and how many candidates Trace withheld.
+
+Inspect both deliveries with this query.
+
+```sh
+docker compose exec postgres psql -U trace -d trace -c 'SELECT "reviewId", status, reason, attempts, "remoteReviewId", "remoteCheckId" FROM "Publication" ORDER BY "updatedAt" DESC LIMIT 10'
+```
+
+`PUBLISHED` means GitHub returned or confirmed both IDs. `STALE` means the PR or access changed. For `FAILED`, inspect the reason and App permissions. For `UNCERTAIN`, inspect the PR reviews and commit Checks for the publication ID before taking any manual action. Switching out of publish mode pauses outstanding deliveries once publishing workers stop.
 
 ## Code map
 
@@ -85,7 +99,7 @@ docker compose exec postgres psql -U trace -d trace -c 'SELECT "reviewId", sever
 | [apps/web](../apps/web) | Next.js status page for API and dependency checks |
 | [apps/api](../apps/api) | Express webhook, health, and readiness routes |
 | [apps/worker](../apps/worker) | Queue consumers and review scheduling |
-| [packages/github](../packages/github) | Webhook signatures, installation tokens, and PR retrieval |
+| [packages/github](../packages/github) | Webhook signatures, installation tokens, PR retrieval, reviews and Checks |
 | [packages/diff-engine](../packages/diff-engine) | Unified diff parsing and old/new line coordinates |
 | [packages/review-engine](../packages/review-engine) and [packages/ai](../packages/ai) | Bug-review prompt, evidence checks, and structured model output |
 | [packages/database](../packages/database) and [packages/shared](../packages/shared) | Prisma schema, durable job state, shared configuration, and message types |

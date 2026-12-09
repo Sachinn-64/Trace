@@ -20,6 +20,7 @@ export const apiConfig = service.extend({
 export const workerConfig = service.extend({
   GITHUB_APP_ID: z.string().regex(/^[1-9]\d*$/).optional(),
   GITHUB_PRIVATE_KEY_PATH: z.string().min(1).optional(),
+  REVIEW_DELIVERY: z.enum(['off', 'validate', 'publish']).default('off'),
   OPENAI_API_KEY: z.string().trim().min(1).optional(),
   OPENAI_REVIEW_MODEL: z.string().trim().min(1).optional(),
   REVIEW_CONTEXT_BYTES: z.coerce.number().int().min(1024).max(128000).default(24000),
@@ -31,6 +32,8 @@ export const workerConfig = service.extend({
   WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(32).default(2),
 }).refine(value => Boolean(value.GITHUB_APP_ID) === Boolean(value.GITHUB_PRIVATE_KEY_PATH), {
   path: ['GITHUB_PRIVATE_KEY_PATH'], message: 'Configure both GitHub App settings',
+}).refine(value => value.REVIEW_DELIVERY === 'off' || Boolean(value.OPENAI_API_KEY && value.GITHUB_APP_ID), {
+  path: ['REVIEW_DELIVERY'], message: 'Validation and publishing require configured GitHub and AI credentials',
 }).refine(value => Boolean(value.OPENAI_API_KEY) === Boolean(value.OPENAI_REVIEW_MODEL), {
   path: ['OPENAI_REVIEW_MODEL'], message: 'Configure a key and a model together',
 }).refine(value => {

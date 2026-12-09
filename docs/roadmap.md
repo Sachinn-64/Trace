@@ -12,15 +12,18 @@ Implemented signed webhooks, installation and repository membership, durable rev
 
 Implemented a typed Git diff parser, one OpenAI adapter, a bug-detection prompt and evidence checks. The worker persists results and usage under the same review lease. The fixed inventory PR fixture exercises a changed comparison, invented evidence, duplicate findings and context limits. Local tests use a controlled provider response. Live credentials are needed to evaluate model quality.
 
-## Next · Phase 4
+## Phase 4 · Validation and publishing
 
-Validate the underlying claims, recheck the current PR head, then publish a small number of informational comments and a summary. Track publication across partial GitHub failures before enabling write permissions.
+Implemented opt-in claim validation, commit-pinned informational reviews and neutral Checks. The worker records each GitHub write and reconciles ambiguous responses. Live App permissions and comment rendering still need a development installation.
+
+## Next · Phase 5
+
+Start with immutable JS/TS snapshots and TypeScript symbol resolution. Use a two-file fixture to verify that a changed export leads back to its caller. Commit-scoped dependency traversal and reusable semantic chunks establish the basis for hybrid retrieval.
 
 ## Later milestones
 
 | Phase | Deliverable |
 | --- | --- |
-| 4 | Evidence validation, freshness checks, informational reviews and Checks API publishing |
 | 5 | Commit-aware JS/TS indexing, dependency graph and hybrid retrieval |
 | 6 | Specialized agents with bounded concurrency and review budgets |
 | 7 | Isolated analyzers, cross-file evidence and more selective validation |

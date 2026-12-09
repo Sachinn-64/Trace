@@ -2,23 +2,26 @@ import { GenerationError, ProviderRateLimit } from '@trace/ai'
 import { analyzeDiff, captureLimit, ReviewError } from '@trace/review-engine'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Queue, Worker } from 'bullmq'
-import { claimReview, reserveAnalysis, dueReviews, finishReview, type Database, type ReviewOutcome } from '@trace/database'
+import { claimReview, activeAnalysis, reserveAnalysis, dueReviews, finishReview, type Database, type ReviewOutcome } from '@trace/database'
 import { GitHubFailure, type Retrieval } from '@trace/github/client'
 import { reviewMessage, type ReviewMessage } from '@trace/shared/github'
 import { redisOptions } from '@trace/shared/queue'
 
-type BugReviewer = (diff: string | undefined, reserve: () => Promise<boolean>) => ReturnType<typeof analyzeDiff>
+type BugReviewer = (diff: string | undefined, reserve: () => Promise<boolean>, active: () => Promise<boolean>) => ReturnType<typeof analyzeDiff>
 type ReadReview = (job: ReviewMessage, captureBytes?: number) => Promise<Retrieval>
 
-export async function processReview(db: Database, signal: ReviewMessage, read: ReadReview, analyze?: BugReviewer) {
+export async function processReview(db: Database, signal: ReviewMessage, read: ReadReview, analyze?: BugReviewer, publish = false) {
   const claim = await claimReview(db, signal)
   if (!claim) return
   let outcome: ReviewOutcome
   try {
     const { diffText, ...metadata } = await read(claim.job, analyze ? captureLimit : 0)
-    outcome = analyze
-      ? { ...metadata, ...await analyze(diffText, () => reserveAnalysis(db, claim)) }
-      : { status: 'FETCHED', ...metadata }
+    if (analyze) {
+      const result = await analyze(diffText, () => reserveAnalysis(db, claim), () => activeAnalysis(db, claim))
+      outcome = result.status === 'ANALYZED' ? { ...metadata, ...result, publish } : { ...metadata, ...result }
+    } else {
+      outcome = { status: 'FETCHED', ...metadata }
+    }
   } catch (error) {
     if (error instanceof ProviderRateLimit) {
       outcome = { status: 'RETRY', reason: error.message, retryAt: error.retryAt, providerRejected: true }
@@ -45,11 +48,11 @@ export async function dispatchReviews(db: Database, enqueue: (job: ReviewMessage
 }
 
 export function startReviews(db: Database, address: string, concurrency: number, read: ReadReview,
-  report: (event: string) => void, queueName = 'trace-github-reviews', analyze?: BugReviewer) {
+  report: (event: string) => void, queueName = 'trace-github-reviews', analyze?: BugReviewer, publish = false) {
   const consumer = new Worker(queueName, async task => {
     const signal = reviewMessage.parse(task.data)
     if (task.name !== 'fetch' || task.id !== signal.reviewId) throw new Error('Invalid review job')
-    await processReview(db, signal, read, analyze)
+    await processReview(db, signal, read, analyze, publish)
   }, { connection: redisOptions(address, 'worker'), concurrency })
   consumer.on('error', () => report('reviews.redis_error'))
   consumer.on('failed', () => report('reviews.job_error'))

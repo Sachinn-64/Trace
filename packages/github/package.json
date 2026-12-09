@@ -13,6 +13,7 @@
   },
   "exports": {
     "./client": "./src/client.ts",
-    "./signature": "./src/signature.ts"
+    "./signature": "./src/signature.ts",
+    "./publication": "./src/publication.ts"
   }
 }

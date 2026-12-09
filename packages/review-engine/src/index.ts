@@ -3,6 +3,10 @@ import type { StructuredProvider, StructuredRequest } from '@trace/ai'
 import { InvalidDiff, parseDiff, reviewable, type Hunk } from '@trace/diff-engine'
 import { candidates, type Analysis, type Candidate, type Location } from '@trace/shared/analysis'
 
+import { validateClaims } from './validate.js'
+export { changedAnchor } from './validate.js'
+export { parseDiff } from '@trace/diff-engine'
+
 export const promptVersion = 'bug-diff-v1'
 export const captureLimit = 512 * 1024
 const instructions = [
@@ -17,7 +21,7 @@ const instructions = [
 const schema = z.toJSONSchema(candidates)
 delete schema.$schema
 
-type Context = { oldPath: string | null, newPath: string | null, lines: Hunk['lines'] }
+export type Context = { oldPath: string | null, newPath: string | null, lines: Hunk['lines'] }
 export type ReviewLimits = {
   contextBytes: number, outputTokens: number, excludedPaths: readonly string[],
   pricing?: { input: number, output: number, maxCost: number } | undefined,
@@ -25,7 +29,7 @@ export type ReviewLimits = {
 type Result = { status: 'ANALYZED', analysis: Analysis } | { status: 'SKIPPED', reason: string }
 export class ReviewError extends Error {}
 
-function checkLocation(location: Location, contexts: Context[], changed: boolean) {
+export function checkLocation(location: Location, contexts: Context[], changed: boolean) {
   const { path, side, startLine, endLine, evidence } = location
   if (startLine <= 0 || endLine < startLine || endLine - startLine >= 20 || !evidence.trim()) return false
   return contexts.some(hunk => {
@@ -49,7 +53,7 @@ function rejectReason(finding: Candidate, contexts: Context[]) {
 }
 
 export async function analyzeDiff(diff: string | undefined, provider: StructuredProvider, limits: ReviewLimits,
-  reserveCall: () => Promise<boolean>): Promise<Result> {
+  reserveCall: () => Promise<boolean>, validationLease?: () => Promise<boolean>): Promise<Result> {
   if (diff === undefined) return { status: 'SKIPPED', reason: 'diff_capture_limit' }
   const contexts: Context[] = []
   const parts: string[] = []
@@ -74,7 +78,7 @@ export async function analyzeDiff(diff: string | undefined, provider: Structured
     }
   }
   if (!parts.length) return { status: 'SKIPPED', reason: omittedHunks ? 'context_budget' : 'no_eligible_hunks' }
-  const request: StructuredRequest = { instructions, input: '[' + parts.join(',') + ']', schema, maxOutputTokens: limits.outputTokens }
+  const request: StructuredRequest = { instructions, input: '[' + parts.join(',') + ']', schema, maxOutputTokens: validationLease ? Math.max(1, Math.floor(limits.outputTokens * 0.65)) : limits.outputTokens }
   if (limits.pricing) {
     const { input, output, maxCost } = limits.pricing
     const inputUpperEstimate = Buffer.byteLength(JSON.stringify(request)) + 256
@@ -96,9 +100,11 @@ export async function analyzeDiff(diff: string | undefined, provider: Structured
   }
   const estimatedCostUsd = limits.pricing
     ? (reply.inputTokens * limits.pricing.input + reply.outputTokens * limits.pricing.output) / 1e6 : null
-  return { status: 'ANALYZED', analysis: {
+  const analysis: Analysis = {
     provider: provider.name, model: reply.model, promptVersion, inputTokens: reply.inputTokens, outputTokens: reply.outputTokens,
     includedHunks: contexts.length, omittedHunks, excludedFiles, rejectedCount: parsed.data.findings.length - findings.length,
     rejected, estimatedCostUsd, findings,
-  } }
+  }
+  if (validationLease) await validateClaims(analysis, contexts, provider, limits, validationLease)
+  return { status: 'ANALYZED', analysis }
 }

@@ -15,5 +15,8 @@ export type Location = z.infer<typeof location>
 export type Analysis = {
   provider: string, model: string, promptVersion: string, inputTokens: number, outputTokens: number,
   includedHunks: number, omittedHunks: number, excludedFiles: number, rejectedCount: number,
-  rejected: Record<string, number>, estimatedCostUsd: number | null, findings: Candidate[],
+  rejected: Record<string, number>, estimatedCostUsd: number | null, findings: (Candidate & {
+    validationStatus?: 'SUPPORTED' | 'REJECTED' | 'INCONCLUSIVE', validationRationale?: string, validationLine?: number,
+  })[],
+  validationModel?: string, validationPrompt?: string, validationInputTokens?: number, validationOutputTokens?: number,
 }

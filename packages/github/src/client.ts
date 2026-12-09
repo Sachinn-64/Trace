@@ -29,18 +29,20 @@ function httpFailure(status: number, headers: Headers) {
   return new GitHubFailure('github_http_' + status, 'FAILED')
 }
 
-export function githubReader(appId: string, privateKey: string, transport: typeof fetch = fetch) {
+export function githubSession(appId: string, privateKey: string, transport: typeof fetch = fetch) {
   const timedFetch: typeof fetch = (url, init) => transport(url, {
     ...init, signal: init?.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000), redirect: 'error',
   })
   const auth = createAppAuth({
     appId, privateKey, request: request.defaults({ request: { fetch: timedFetch } }),
   })
-  return async (job: ReviewMessage, captureBytes = 0): Promise<Retrieval> => {
+  return async (job: ReviewMessage, write = false) => {
     const deadline = AbortSignal.timeout(45000)
     const options = {
       type: 'installation' as const, installationId: Number(job.installationId),
-      repositoryIds: [Number(job.repositoryId)], permissions: { contents: 'read', pull_requests: 'read' } as const,
+      repositoryIds: [Number(job.repositoryId)], permissions: write
+        ? { pull_requests: 'write', checks: 'write' } as const
+        : { contents: 'read', pull_requests: 'read' } as const,
     }
     async function token(refresh = false): Promise<string> {
       try {
@@ -57,21 +59,27 @@ export function githubReader(appId: string, privateKey: string, transport: typeo
     }
     let credential = await token()
     const root = 'https://api.github.com/repos/' + encodeURIComponent(job.owner) + '/' + encodeURIComponent(job.name)
-    const get = async (path: string, accept: string) => {
+    const call = async (path: string, accept: string, body?: unknown) => {
       for (let attempt = 0; ; attempt++) {
         deadline.throwIfAborted()
-        const response = await timedFetch(root + path, { signal: deadline, headers: {
+        const response = await timedFetch(root + path, { signal: deadline, ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }), headers: {
+          'content-type': 'application/json',
           authorization: 'Bearer ' + credential, accept, 'user-agent': 'trace-review',
           'x-github-api-version': '2022-11-28',
         } })
         if (response.ok) return response
         await response.body?.cancel()
-        if (response.status !== 401 || attempt > 0) throw httpFailure(response.status, response.headers)
+        if (response.status !== 401 || attempt > 0) {
+          const failure = httpFailure(response.status, response.headers)
+          if (body !== undefined && response.status < 500 && response.status !== 408)
+            throw new RejectedWrite(failure.code, failure.disposition, failure.retryAt)
+          throw failure
+        }
         credential = await token(true)
       }
     }
     const current = async () => {
-      const response = await get('/pulls/' + job.number, 'application/vnd.github+json')
+      const response = await call('/pulls/' + job.number, 'application/vnd.github+json')
       const data = pull.parse(await response.json())
       if (String(data.base.repo.id) !== job.repositoryId || data.number !== job.number)
         throw new GitHubFailure('repository_mismatch', 'STALE')
@@ -80,6 +88,29 @@ export function githubReader(appId: string, privateKey: string, transport: typeo
         throw new GitHubFailure('revision_changed', 'STALE')
       return data
     }
+    async function botLogin() {
+      const app = await auth({ type: 'app' })
+      const response = await timedFetch('https://api.github.com/app', { headers: {
+        authorization: 'Bearer ' + app.token, 'user-agent': 'trace-review',
+      } })
+      if (!response.ok) {
+        await response.body?.cancel()
+        throw httpFailure(response.status, response.headers)
+      }
+      const data = z.object({ id: z.number().int(), slug: z.string() }).parse(await response.json())
+      if (String(data.id) !== appId) throw new GitHubFailure('app_mismatch', 'FAILED')
+      return data.slug + '[bot]'
+    }
+    return { call, current, botLogin }
+  }
+}
+
+export class RejectedWrite extends GitHubFailure {}
+
+export function githubReader(appId: string, privateKey: string, transport: typeof fetch = fetch) {
+  const session = githubSession(appId, privateKey, transport)
+  return async (job: ReviewMessage, captureBytes = 0): Promise<Retrieval> => {
+    const { call: get, current } = await session(job)
     await current()
     const diff = await get('/compare/' + job.baseSha + '...' + job.headSha, 'application/vnd.github.diff')
     if (!diff.body) throw new GitHubFailure('missing_diff', 'FAILED')

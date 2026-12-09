@@ -23,3 +23,12 @@ describe('configuration boundaries', () => {
     })
   })
 })
+
+it('requires explicit opt-in and credentials for published reviews', () => {
+  expect(readConfig(workerConfig, local).REVIEW_DELIVERY).toBe('off')
+  expect(() => readConfig(workerConfig, { ...local, REVIEW_DELIVERY: 'publish' })).toThrow('REVIEW_DELIVERY')
+  const env = { ...local, OPENAI_API_KEY: 'fixture', OPENAI_REVIEW_MODEL: 'fixture-model',
+    GITHUB_APP_ID: '9', GITHUB_PRIVATE_KEY_PATH: '/test/key' }
+  expect(readConfig(workerConfig, { ...env, REVIEW_DELIVERY: 'validate' }).REVIEW_DELIVERY).toBe('validate')
+  expect(readConfig(workerConfig, { ...env, REVIEW_DELIVERY: 'publish' }).REVIEW_DELIVERY).toBe('publish')
+})

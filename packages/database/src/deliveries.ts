@@ -10,6 +10,8 @@ export async function lockInstallation(tx: Tx, id: string) {
 }
 
 async function cancelJobs(tx: Tx, where: Prisma.ReviewWhereInput, reason: string) {
+  await tx.publication.updateMany({ where: { review: where, status: { in: ['READY', 'SENDING'] } },
+    data: { status: 'STALE', reason, lease: null } })
   const filter: Prisma.ReviewWhereInput = { ...where, status: { in: ['PENDING', 'FETCHING'] } }
   await tx.reviewJob.deleteMany({ where: { review: filter } })
   await tx.review.updateMany({ where: filter, data: { status: 'STALE', reason } })
@@ -66,6 +68,14 @@ async function acceptPull(tx: Tx, event: Extract<GitHubEvent, { kind: 'pull_requ
     where: { pullRequestId_baseSha_headSha_configVersion: revision },
     create: revision, update: {},
   })
+  const publication = await tx.publication.findUnique({ where: { reviewId: review.id } })
+  if (publication) {
+    // Keep the original analysis and remote IDs across reopen and redelivery.
+    if (pr.state === 'open' && publication.status === 'STALE') await tx.publication.update({
+      where: { id: publication.id }, data: { status: 'READY', reason: null, attempts: 0, availableAt: new Date() },
+    })
+    return
+  }
   if (['FETCHED', 'ANALYZED', 'SKIPPED'].includes(review.status) && event.action !== 'reopened' && pr.state !== 'closed') return
   if (!await tx.reviewJob.findUnique({ where: { reviewId: review.id } })) {
     await tx.bugAnalysis.deleteMany({ where: { reviewId: review.id } })
