@@ -12,7 +12,8 @@
     "@trace/shared": "workspace:*",
     "tsx": "^4.20.0",
     "express": "^5.1.0",
-    "ioredis": "^5.8.2"
+    "ioredis": "^5.8.2",
+    "@trace/github": "workspace:*"
   },
   "devDependencies": {
     "@types/express": "^5.0.0"

@@ -6,14 +6,11 @@ Working locally. The status page reads live dependency checks, and `pnpm job:smo
 
 ## Phase 2 · GitHub App
 
-The first end-to-end check is a signed PR webhook that produces one queued review for a specific base and head commit.
+Implemented signed webhooks, installation and repository membership, durable review scheduling and read-only PR retrieval. The local integration suite exercises the route, database, Redis dispatcher and consumer with a test GitHub transport. A live development App installation is still needed to verify GitHub delivery and permissions.
 
-- Request read access to metadata, contents and pull requests. Scope tokens to the installation that owns the repository.
-- Verify the signature on the raw request body. In one PostgreSQL transaction, record the delivery ID, PR commits, review ID and pending queue entry.
-- Acknowledge the webhook after the transaction commits. Have a dispatcher retry pending entries with a stable job ID if Redis is unavailable.
-- Fetch PR metadata and diffs using the installation token. Check the current head, PR state and installation access before continuing.
+## Next · Phase 3
 
-Test duplicate deliveries, a Redis outage after acceptance, an older event arriving after a new commit, a closed PR and a removed installation. Verify the full path on a development GitHub App.
+Parse unified diffs into typed changes with old and new line numbers. Pass the retrieved diff to one bug-detection provider and validate its structured response against the reviewed files. Keep a small fixed PR fixture for evaluation before adding more agents.
 
 ## Later milestones
 

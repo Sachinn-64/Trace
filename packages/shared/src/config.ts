@@ -13,11 +13,16 @@ const service = z.object({
 })
 
 export const apiConfig = service.extend({
+  GITHUB_WEBHOOK_SECRET: z.string().min(1).optional(),
   API_HOST: z.string().trim().min(1).default('127.0.0.1'),
   API_PORT: z.coerce.number().int().min(1).max(65535).default(4000),
 })
 export const workerConfig = service.extend({
+  GITHUB_APP_ID: z.string().regex(/^[1-9]\d*$/).optional(),
+  GITHUB_PRIVATE_KEY_PATH: z.string().min(1).optional(),
   WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(32).default(2),
+}).refine(value => Boolean(value.GITHUB_APP_ID) === Boolean(value.GITHUB_PRIVATE_KEY_PATH), {
+  path: ['GITHUB_PRIVATE_KEY_PATH'], message: 'Configure both GitHub App settings',
 })
 export const webConfig = z.object({
   TRACE_API_URL: z.url({ protocol: /^https?$/ }).default('http://127.0.0.1:4000'),

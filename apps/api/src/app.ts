@@ -1,3 +1,4 @@
+import { webhook, type WebhookOptions } from './webhook.js'
 import express from 'express'
 import type { Readiness } from '@trace/shared/status'
 
@@ -18,11 +19,12 @@ export function makeProbe(check: () => Promise<unknown>, timeoutMs = 2500) {
   }
 }
 
-export function createApp(deps: { postgres: () => Promise<unknown>, redis: () => Promise<unknown> }) {
+export function createApp(deps: { postgres: () => Promise<unknown>, redis: () => Promise<unknown>, github?: WebhookOptions }) {
   const app = express()
   const postgres = makeProbe(deps.postgres)
   const redis = makeProbe(deps.redis)
   app.disable('x-powered-by')
+  if (deps.github) app.use('/webhooks/github', webhook(deps.github))
   app.get('/health', (_req, res) => res.set('Cache-Control', 'no-store').json({ status: 'ok' }))
   app.get('/ready', async (_req, res) => {
     const [pgState, redisState] = await Promise.all([postgres(), redis()])

@@ -8,7 +8,8 @@
     "migrate": "prisma migrate deploy"
   },
   "dependencies": {
-    "@prisma/client": "~6.19.0"
+    "@prisma/client": "~6.19.0",
+    "@trace/shared": "workspace:*"
   },
   "exports": "./src/index.ts",
   "devDependencies": {

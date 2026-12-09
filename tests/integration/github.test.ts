@@ -1,0 +1,153 @@
+import { execFileSync } from 'node:child_process'
+import { createHmac, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import type { AddressInfo } from 'node:net'
+import { afterAll, beforeAll, expect, it, vi } from 'vitest'
+import { acceptDelivery, claimReview, dueReviews, finishReview, openDatabase } from '@trace/database'
+import { readConfig, workerConfig } from '@trace/shared/config'
+import { githubReader } from '../../packages/github/src/client.js'
+import { createApp } from '../../apps/api/src/app.js'
+import { dispatchReviews, startReviews } from '../../apps/worker/src/reviews.js'
+
+const env = readConfig(workerConfig)
+const schema = 'test_github_' + randomBytes(8).toString('hex')
+const url = new URL(env.DATABASE_URL)
+url.searchParams.set('schema', schema)
+const db = openDatabase(url.href)
+const secret = randomBytes(32).toString('hex')
+const app = createApp({ redis: async () => 1, postgres: async () => 1, github: {
+  secret, accept: (id, event) => acceptDelivery(db, id, event), onError: () => {},
+} })
+let server: ReturnType<typeof app.listen>
+let endpoint: string
+beforeAll(async () => {
+  execFileSync('pnpm', ['--filter', '@trace/database', 'exec', 'prisma', 'migrate', 'deploy'], {
+    env: { ...process.env, DATABASE_URL: url.href }, stdio: 'pipe',
+  })
+  server = app.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  endpoint = 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/webhooks/github'
+}, 60000)
+afterAll(async () => {
+  if (server) await new Promise<void>(resolve => server.close(() => resolve()))
+  // schema is generated above for this test run only.
+  await db.$executeRawUnsafe('DROP SCHEMA IF EXISTS "' + schema + '" CASCADE')
+  await db.$disconnect()
+})
+function send(event: string, payload: unknown, delivery = randomUUID(), signedBody?: string) {
+  const body = typeof payload === 'string' ? payload : JSON.stringify(payload)
+  return fetch(endpoint, { method: 'POST', body, headers: {
+    'content-type': 'application/json', 'x-github-event': event, 'x-github-delivery': delivery,
+    'x-hub-signature-256': 'sha256=' + createHmac('sha256', secret).update(signedBody ?? body).digest('hex'),
+  } })
+}
+function pr(installation: number, action = 'opened', head = 'b', updated = '2026-12-01T01:00:00Z') {
+  return { installation: { id: installation }, repository: { id: 21, full_name: 'samples/demo' }, number: 5, action,
+    pull_request: { state: action === 'closed' ? 'closed' : 'open', updated_at: updated,
+      base: { sha: 'a'.repeat(40), repo: { id: 21 } }, head: { sha: head.repeat(40) } } }
+}
+const fetched = { title: 'Example pull request', diffBytes: 0, diffSha256: '0'.repeat(64) }
+
+it('verifies bytes before parsing or accepting deliveries', async () => {
+  expect((await send('pull_request', 'invalid JSON', randomUUID(), 'different')).status).toBe(401)
+  expect((await send('pull_request', 'invalid JSON')).status).toBe(400)
+  expect((await send('pull_request', { action: 'opened' })).status).toBe(400)
+  expect((await send('ping', {})).status).toBe(204)
+  expect(await db.webhookDelivery.count()).toBe(0)
+})
+
+it('accepts once during queue unavailability and dispatches the stored job through Redis', async () => {
+  const id = randomUUID()
+  const payload = pr(101)
+  const responses = await Promise.all([send('pull_request', payload, id), send('pull_request', payload, id)])
+  expect(responses.map(r => r.status)).toEqual([202, 202])
+  expect(await db.webhookDelivery.count({ where: { id } })).toBe(1)
+  await send('pull_request', payload)
+  expect(await db.reviewJob.count()).toBe(1)
+  await expect(dispatchReviews(db, async () => { throw new Error('queue offline') })).rejects.toThrow()
+  expect(await db.reviewJob.count()).toBe(1)
+  const pem = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+  const read = vi.fn(githubReader('100', pem, async endpoint => {
+    const path = new URL(String(endpoint)).pathname
+    if (path === '/app/installations/101/access_tokens') return Response.json({
+      token: 'fixture-token', expires_at: new Date(Date.now() + 3600000).toISOString(),
+      permissions: { contents: 'read', pull_requests: 'read' },
+    })
+    if (path === '/repos/samples/demo/pulls/5') return Response.json({
+      ...payload.pull_request, number: 5, title: 'Update parser',
+    })
+    if (path === '/repos/samples/demo/compare/' + payload.pull_request.base.sha + '...' + payload.pull_request.head.sha)
+      return new Response('example diff')
+    return new Response(null, { status: 404 })
+  }))
+  const close = startReviews(db, env.REDIS_URL, 2, read, () => {}, schema)
+  try {
+    await expect.poll(() => db.review.count({ where: { status: 'FETCHED' } }), { timeout: 10000 }).toBe(1)
+    expect(read).toHaveBeenCalledOnce()
+    expect(await db.review.findFirstOrThrow()).toMatchObject({ title: 'Update parser', diffBytes: 12 })
+    expect(await db.reviewJob.count()).toBe(0)
+  } finally { await close() }
+})
+
+it('fences obsolete workers, ignores older events and reopens the same revision', async () => {
+  await send('pull_request', pr(102))
+  const [first] = await dueReviews(db)
+  const old = await claimReview(db, first!)
+  await send('pull_request', pr(102, 'synchronize', 'c', '2026-12-01T01:00:02Z'))
+  await send('pull_request', pr(102, 'opened'))
+  await finishReview(db, old!, { status: 'FETCHED', ...fetched })
+  expect(await db.review.findUnique({ where: { id: first!.reviewId } })).toMatchObject({ status: 'STALE', diffSha256: null })
+  const [next] = await dueReviews(db)
+  expect(next?.headSha).toBe('c'.repeat(40))
+  await send('pull_request', pr(102, 'closed', 'c', '2026-12-01T01:00:03Z'))
+  expect(await dueReviews(db)).toHaveLength(0)
+  await send('pull_request', pr(102, 'reopened', 'c', '2026-12-01T01:00:04Z'))
+  expect((await dueReviews(db))[0]?.reviewId).toBe(next!.reviewId)
+  await send('installation', { action: 'deleted', installation: { id: 102 } })
+})
+
+it('prevents a removed repository from finishing or a deleted installation from being resurrected', async () => {
+  const payload = pr(103)
+  const installation = payload.installation
+  await send('installation', { installation, action: 'created', repositories: [payload.repository] })
+  await send('pull_request', payload)
+  const [job] = await dueReviews(db)
+  const claim = await claimReview(db, job!)
+  await send('installation_repositories', { installation, action: 'removed', repositories_added: [],
+    repositories_removed: [payload.repository] })
+  await finishReview(db, claim!, { status: 'FETCHED', ...fetched })
+  expect(await db.review.findUnique({ where: { id: job!.reviewId } })).toMatchObject({ status: 'STALE', reason: 'repository_removed' })
+  await send('pull_request', payload)
+  expect(await dueReviews(db)).toHaveLength(0)
+  await send('installation_repositories', { installation, action: 'added', repositories_added: [payload.repository], repositories_removed: [] })
+  await send('pull_request', payload)
+  expect(await dueReviews(db)).toHaveLength(1)
+  await send('installation', { installation, action: 'suspend' })
+  expect(await dueReviews(db)).toHaveLength(0)
+  await send('installation', { installation, action: 'unsuspend' })
+  await send('pull_request', payload)
+  expect(await dueReviews(db)).toHaveLength(1)
+  await send('installation', { installation, action: 'deleted' })
+  await send('installation', { installation, action: 'created', repositories: [payload.repository] })
+  await send('pull_request', payload)
+  expect(await dueReviews(db)).toHaveLength(0)
+})
+
+it('reclaims an expired lease and persists an installation-wide rate limit across worker restarts', async () => {
+  await send('pull_request', pr(104))
+  const [job] = await dueReviews(db)
+  const first = await claimReview(db, job!)
+  expect(await claimReview(db, job!)).toBeNull()
+  await db.reviewJob.update({ where: { reviewId: job!.reviewId }, data: { availableAt: new Date(0) } })
+  const second = await claimReview(db, job!)
+  expect(second?.attempt).toBe(2)
+  await finishReview(db, first!, { status: 'FETCHED', ...fetched })
+  expect(await db.reviewJob.count({ where: { lease: second!.lease } })).toBe(1)
+  const retryAt = new Date(Date.now() + 120000)
+  await finishReview(db, second!, { status: 'RETRY', retryAt, reason: 'github_throttled_or_forbidden' })
+  const anotherPr = { ...pr(104), number: 6 }
+  await send('pull_request', anotherPr)
+  expect(await dueReviews(db)).toHaveLength(0)
+  expect(await db.gitHubInstallation.findUnique({ where: { id: '104' } })).toMatchObject({ rateLimitedUntil: retryAt })
+  await send('installation', { installation: { id: 104 }, action: 'deleted' })
+})

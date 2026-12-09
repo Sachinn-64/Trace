@@ -29,6 +29,21 @@
         ".next/**",
         "!.next/cache/**"
       ]
+    },
+    "@trace/api#dev": {
+      "cache": false,
+      "persistent": true,
+      "passThroughEnv": [
+        "GITHUB_WEBHOOK_SECRET"
+      ]
+    },
+    "@trace/worker#dev": {
+      "cache": false,
+      "persistent": true,
+      "passThroughEnv": [
+        "GITHUB_APP_ID",
+        "GITHUB_PRIVATE_KEY_PATH"
+      ]
     }
   }
 }

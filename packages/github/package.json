@@ -1,0 +1,18 @@
+{
+  "name": "@trace/github",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@octokit/auth-app": "^8.1.0",
+    "@octokit/request": "^10.0.0",
+    "@trace/shared": "workspace:*",
+    "zod": "^4.1.0"
+  },
+  "exports": {
+    "./client": "./src/client.ts",
+    "./signature": "./src/signature.ts"
+  }
+}

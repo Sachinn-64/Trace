@@ -15,6 +15,7 @@
     "./config": "./src/config.ts",
     "./runtime": "./src/runtime.ts",
     "./queue": "./src/queue.ts",
-    "./status": "./src/status.ts"
+    "./status": "./src/status.ts",
+    "./github": "./src/github.ts"
   }
 }
