@@ -51,7 +51,7 @@ export async function claimReview(db: Database, signal: ReviewMessage, indexing 
     }
     const lease = randomUUID()
     await tx.reviewJob.update({ where: { reviewId: job.reviewId }, data: {
-      lease, availableAt: new Date(Date.now() + (indexing ? 240000 : 120000)), attempts: { increment: 1 },
+      lease, availableAt: new Date(Date.now() + (indexing ? 300000 : 120000)), attempts: { increment: 1 },
     } })
     await tx.review.update({ where: { id: job.reviewId }, data: { status: 'FETCHING', reason: null } })
     return { job, lease, attempt: pending.attempts + 1 }

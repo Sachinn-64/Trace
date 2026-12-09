@@ -392,3 +392,40 @@ it('discards an index if a webhook invalidates its lease during compilation', as
   expect(await db.reviewIndex.count({ where: { reviewId: job.reviewId } })).toBe(0)
   expect(await db.repositorySnapshot.count({ where: { installationId: '116' } })).toBe(0)
 })
+
+it('passes caller evidence from two revisions through validation, storage and publication', async () => {
+  const installation = 118
+  await send('pull_request', pr(installation))
+  const job = (await dueReviews(db)).find(j => j.installationId === String(installation))!
+  const mergeBaseSha = 'e'.repeat(40)
+  const old = 'export function read() { return 1 }'
+  const caller = "import {read} from './lib'\nexport const value = read()"
+  const diffText = 'diff --git a/lib.ts b/lib.ts\ndeleted file mode 100644\n--- a/lib.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-' + old
+  const index = indexRevision(db, async (_job, _include, sha = job.headSha) => {
+    const rows = [['consumer.ts', caller], ...(sha === mergeBaseSha ? [['lib.ts', old]] : [])]
+    return rows.map(([path, source]) => ({ path: path!, text: source!, sha: createHash('sha1').update('blob ' + Buffer.byteLength(source!) + '\0' + source).digest('hex') }))
+  }, [], async () => mergeBaseSha)
+  const finding = { path: 'lib.ts', side: 'LEFT', startLine: 1, endLine: 1, evidence: old, title: 'Consumer imports the deleted module',
+    description: 'The consumer fails to load.', severity: 'HIGH', confidence: 0.9, suggestedFix: 'Update the consumer import.',
+    related: [{ path: 'consumer.ts', side: 'RIGHT', startLine: 2, endLine: 2, evidence: 'export const value = read()' }] }
+  const generate = vi.fn().mockResolvedValueOnce({ value: { findings: [finding] }, model: 'test', inputTokens: 120, outputTokens: 46 })
+    .mockResolvedValueOnce({ value: { verdicts: [{ index: 0, decision: 'SUPPORTED', changedLine: 1, quote: old,
+      rationale: 'The unchanged consumer imports the deleted file.' }] }, model: 'test', inputTokens: 140, outputTokens: 20 })
+  await processReview(db, job, async () => ({ ...fetched, diffText }),
+    (diff, reserve, active, report) => analyzeDiff(diff, { name: 'fixture', generate }, { contextBytes: 24000, outputTokens: 2048, excludedPaths: [] },
+      reserve, active, report), true, index)
+  expect(generate).toHaveBeenCalledTimes(2)
+  for (const [request] of generate.mock.calls) expect(JSON.parse(request.input).callers).toEqual(expect.arrayContaining([
+    expect.objectContaining({ side: 'RIGHT', commitSha: job.headSha, path: 'consumer.ts' }),
+    expect.objectContaining({ side: 'LEFT', commitSha: mergeBaseSha, path: 'consumer.ts' }),
+  ]))
+  expect(await reviewCallers(db, job)).toMatchObject({ comparison: { mergeBaseSha, changes: [{ kind: 'removed' }] } })
+  const analysis = await db.bugAnalysis.findUniqueOrThrow({ where: { reviewId: job.reviewId }, include: { findings: true } })
+  expect(analysis).toMatchObject({ callerExcerpts: 2, validationPrompt: 'bug-validation-callers-v1', findings: [{ validationStatus: 'SUPPORTED' }] })
+  const { buildReport } = await import('../../apps/worker/src/publication.js')
+  const stored = await db.reviewIndex.findUniqueOrThrow({ where: { reviewId: job.reviewId } })
+  const report = buildReport(job.headSha, analysis, diffText, stored.comparison)
+  expect(report.comments).toMatchObject([{ path: 'lib.ts', side: 'LEFT', line: 1 }])
+  expect(report.comments[0]?.body).toContain('consumer.ts @ ' + job.headSha.slice(0, 12))
+  expect(() => buildReport('f'.repeat(40), analysis, diffText, stored.comparison)).toThrow('pr_diff_location_changed')
+})

@@ -17,6 +17,7 @@
     "db:generate": "pnpm --filter @trace/database generate",
     "db:migrate": "dotenv -e .env -- pnpm --filter @trace/database migrate",
     "postinstall": "pnpm db:generate",
+    "eval:callers": "dotenv -e .env -- pnpm --filter @trace/worker exec tsx ../../tests/evaluation/callers.ts",
     "review:callers": "dotenv -e .env -- pnpm --filter @trace/worker callers"
   },
   "devDependencies": {

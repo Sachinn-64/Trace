@@ -28,7 +28,7 @@ async function bytes(response: Response, limit: number) {
 
 export function githubSnapshot(appId: string, pem: string, transport: typeof fetch = fetch) {
   const connect = githubSession(appId, pem, transport)
-  return async (job: ReviewMessage, include: (path: string) => boolean): Promise<SourceBlob[]> => {
+  return async (job: ReviewMessage, include: (path: string) => boolean, revision = job.headSha): Promise<SourceBlob[]> => {
     const api = await connect(job)
     await api.current()
     async function readObject(path: string, accept: string) {
@@ -40,8 +40,8 @@ export function githubSnapshot(appId: string, pem: string, transport: typeof fet
       }
     }
     const commit = z.object({ sha: commitSha, tree: z.object({ sha: commitSha }) })
-      .parse(await (await readObject('/git/commits/' + job.headSha, json)).json())
-    if (commit.sha !== job.headSha) throw new Error('index_commit_mismatch')
+      .parse(await (await readObject('/git/commits/' + commitSha.parse(revision), json)).json())
+    if (commit.sha !== revision) throw new Error('index_commit_mismatch')
     const response = await readObject('/git/trees/' + commit.tree.sha + '?recursive=1', json)
     const tree = treeSchema.parse(JSON.parse((await bytes(response, 4 * 1024 * 1024)).toString('utf8')))
     if (tree.sha !== commit.tree.sha) throw new Error('index_tree_mismatch')
@@ -67,5 +67,18 @@ export function githubSnapshot(appId: string, pem: string, transport: typeof fet
     }
     await api.current()
     return files
+  }
+}
+
+export function githubMergeBase(appId: string, pem: string, transport: typeof fetch = fetch) {
+  const connect = githubSession(appId, pem, transport)
+  return async (job: ReviewMessage) => {
+    const api = await connect(job)
+    await api.current()
+    const path = '/compare/' + job.baseSha + '...' + job.headSha + '?per_page=1'
+    const data = JSON.parse((await bytes(await api.call(path, json), 4 * 1024 * 1024)).toString('utf8'))
+    const result = z.object({ base_commit: z.object({ sha: commitSha }), merge_base_commit: z.object({ sha: commitSha }) }).parse(data)
+    if (result.base_commit.sha !== job.baseSha) throw new Error('index_compare_mismatch')
+    return result.merge_base_commit.sha
   }
 }

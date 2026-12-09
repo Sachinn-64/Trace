@@ -3,6 +3,7 @@ import { claimPublication, confirmWrite, deferPublication, reserveWrite, type Da
 import { GitHubFailure, RejectedWrite } from '@trace/github/client'
 import type { Publisher, Report } from '@trace/github/publication'
 import { changedAnchor, checkLocation, parseDiff, type Context } from '@trace/review-engine'
+import { callerContext, comparisonSchema, matchingCaller, pertainsTo } from '@trace/shared/comparison'
 import { candidate } from '@trace/shared/analysis'
 
 const storedCandidate = candidate.strip()
@@ -17,7 +18,9 @@ type ReportFinding = Pick<Analysis['findings'][number], keyof typeof candidate.s
   'id' | 'validationStatus' | 'validationRationale' | 'validationLine'>
 type ReportAnalysis = Pick<Analysis, 'includedHunks' | 'omittedHunks' | 'excludedFiles' | 'rejectedCount'> & { findings: ReportFinding[] }
 
-export function buildReport(headSha: string, analysis: ReportAnalysis, diff: string): Report {
+export function buildReport(headSha: string, analysis: ReportAnalysis, diff: string, storedComparison?: unknown): Report {
+  const comparison = comparisonSchema.safeParse(storedComparison)
+  const callers = comparison.success && comparison.data.headSha === headSha ? callerContext(comparison.data) : []
   const contexts: Context[] = parseDiff(diff).flatMap(file =>
     file.hunks.map(h => ({ oldPath: file.oldPath, newPath: file.newPath, lines: h.lines })))
   const comments: Report['comments'] = []
@@ -28,11 +31,15 @@ export function buildReport(headSha: string, analysis: ReportAnalysis, diff: str
     || a.path.localeCompare(b.path) || a.startLine - b.startLine || a.id.localeCompare(b.id))) {
     const f = storedCandidate.parse(row)
     const anchor = changedAnchor(f, contexts, row.validationLine ?? undefined)
-    if (!anchor || row.validationLine === null || !f.related.every(r => checkLocation(r, contexts, false))) throw new GitHubFailure('pr_diff_location_changed', 'STALE')
+    if (!anchor || row.validationLine === null || !f.related.every(r => checkLocation(r, contexts, false) || matchingCaller(r, callers.filter(c => pertainsTo(c, f))))) throw new GitHubFailure('pr_diff_location_changed', 'STALE')
     const key = JSON.stringify([anchor.path, anchor.side, anchor.line])
     if (seen.has(key) || comments.length >= 5) continue
     seen.add(key)
-    const related = f.related.map(r => r.path + ' (' + r.side + ' ' + r.startLine + '–' + r.endLine + ')').join('\n')
+    const related = f.related.map(r => {
+      const caller = matchingCaller(r, callers.filter(c => pertainsTo(c, f)))
+      const revision = caller ? ' @ ' + caller.commitSha.slice(0, 12) : ''
+      return r.path + revision + ' (' + r.side + ' ' + r.startLine + '–' + r.endLine + ')\n' + r.evidence
+    }).join('\n')
     const body = ['**' + f.severity + ' · Potential bug**', block(f.title + '\n' + f.description),
       'Evidence', block(f.evidence), 'Validation', block(row.validationRationale), 'Suggested fix', block(f.suggestedFix)]
     if (related) body.push('Related lines', block(related))
@@ -63,7 +70,7 @@ export async function publishNext(db: Database, connect: Publisher) {
       return true
     }
     await github.current()
-    const report = buildReport(claim.job.headSha, claim.analysis, await github.diff())
+    const report = buildReport(claim.job.headSha, claim.analysis, await github.diff(), claim.comparison)
     await github.current()
     if (!await reserveWrite(db, claim)) {
       await deferPublication(db, claim, 'revision_or_access_changed', 'STALE', false)

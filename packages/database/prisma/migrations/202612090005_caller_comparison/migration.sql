@@ -1,0 +1,2 @@
+ALTER TABLE "ReviewIndex" ADD COLUMN "comparison" JSONB;
+ALTER TABLE "BugAnalysis" ADD COLUMN "callerExcerpts" INTEGER NOT NULL DEFAULT 0;

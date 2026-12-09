@@ -18,5 +18,5 @@ export type Analysis = {
   rejected: Record<string, number>, estimatedCostUsd: number | null, findings: (Candidate & {
     validationStatus?: 'SUPPORTED' | 'REJECTED' | 'INCONCLUSIVE', validationRationale?: string, validationLine?: number,
   })[],
-  validationModel?: string, validationPrompt?: string, validationInputTokens?: number, validationOutputTokens?: number,
+  callerExcerpts?: number, validationModel?: string, validationPrompt?: string, validationInputTokens?: number, validationOutputTokens?: number,
 }

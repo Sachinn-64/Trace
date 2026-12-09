@@ -34,4 +34,4 @@ Open the [status page](http://127.0.0.1:3000). Run `pnpm job:smoke` in another t
 
 </details>
 
-[Setup guide](docs/setup.md) · [Connect GitHub](docs/setup.md#connect-a-github-app) · [Enable AI review](docs/setup.md#enable-the-bug-reviewer) · [Publish reviews](docs/setup.md#publish-to-github) · [Find callers](docs/setup.md#find-callers-of-changed-exports) · [Architecture](docs/architecture.md) · [Roadmap](docs/roadmap.md)
+[Setup guide](docs/setup.md) · [Connect GitHub](docs/setup.md#connect-a-github-app) · [Enable AI review](docs/setup.md#enable-the-bug-reviewer) · [Publish reviews](docs/setup.md#publish-to-github) · [Compare callers](docs/setup.md#compare-the-merge-base-and-head) · [Architecture](docs/architecture.md) · [Roadmap](docs/roadmap.md)

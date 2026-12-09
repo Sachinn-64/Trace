@@ -20,7 +20,7 @@ export const apiConfig = service.extend({
 export const workerConfig = service.extend({
   GITHUB_APP_ID: z.string().regex(/^[1-9]\d*$/).optional(),
   GITHUB_PRIVATE_KEY_PATH: z.string().min(1).optional(),
-  REPOSITORY_INDEX: z.enum(['off', 'on']).default('off'),
+  REPOSITORY_INDEX: z.enum(['off', 'on', 'compare']).default('off'),
   REVIEW_DELIVERY: z.enum(['off', 'validate', 'publish']).default('off'),
   OPENAI_API_KEY: z.string().trim().min(1).optional(),
   OPENAI_REVIEW_MODEL: z.string().trim().min(1).optional(),

@@ -106,6 +106,7 @@ model ReviewJob {
 }
 
 model BugAnalysis {
+  callerExcerpts         Int       @default(0)
   reviewId               String    @id @db.Uuid
   provider               String
   model                  String
@@ -231,6 +232,7 @@ model ReviewIndex {
   review     Review              @relation(fields: [reviewId], references: [id], onDelete: Cascade)
   snapshotId String?             @db.Uuid
   snapshot   RepositorySnapshot? @relation(fields: [snapshotId], references: [id])
+  comparison Json?
   skipReason String?
   changed    ChangedSymbol[]
 
