@@ -1,5 +1,5 @@
 import type { FileChange } from '@trace/diff-engine'
-import type { Comparison, ExportChange } from '@trace/shared/comparison'
+import type { CallerExcerpt, Comparison, ExportChange } from '@trace/shared/comparison'
 import type { CallSite, CompiledGraph, PublicExport, SourceBlob } from '@trace/shared/snapshot'
 
 export type Revision = { sha: string, graph: CompiledGraph, files: SourceBlob[] }
@@ -18,7 +18,7 @@ function group<T, K>(rows: T[], by: (row: T) => K) {
   return groups
 }
 
-export function compareExports(base: Revision, head: Revision, diff: FileChange[], touched: Set<number>): Comparison {
+export function compareExports(base: Revision, head: Revision, diff: FileChange[], touched: Set<number>, depth: 1 | 2 = 2): Comparison {
   const renames = new Map(diff.filter(f => f.kind === 'renamed' && f.oldPath && f.newPath).map(f => [f.oldPath!, f.newPath!]))
   const paths = new Set(diff.flatMap(f => [f.oldPath, f.newPath]))
   const mapped = (path: string) => renames.get(path) ?? path
@@ -66,29 +66,54 @@ export function compareExports(base: Revision, head: Revision, diff: FileChange[
   }
 
   const lines = new Map<SourceBlob, string[]>()
-  function excerpt(file: SourceBlob, call: CallSite, change: number, side: 'LEFT' | 'RIGHT', origin: 'resolved' | 'unchanged_blob') {
+  function excerpt(file: SourceBlob, call: CallSite, change: number, side: 'LEFT' | 'RIGHT', origin: CallerExcerpt['origin'],
+    graph: CompiledGraph, via?: CallerExcerpt['via']) {
+    if (report.callers.length >= 16) return
+    if (report.callers.some(c => c.change === change && c.path === file.path && c.side === side && c.callLine === call.line)) return
     const source = lines.get(file) ?? file.text.split(/\r\n|[\r\n\u2028\u2029]/)
     lines.set(file, source)
     if (call.line < 1 || call.line > source.length) return
-    const startLine = Math.max(1, call.line - 2), endLine = Math.min(source.length, call.line + 1)
+    let startLine = Math.max(1, call.line - 2), endLine = Math.min(source.length, call.line + 1)
+    const owner = call.owner === undefined ? undefined : graph.symbols[call.owner]
+    if (depth === 2 && owner && owner.endLine - owner.startLine < 20 &&
+        Buffer.byteLength(source.slice(owner.startLine - 1, owner.endLine).join('\n')) <= 1500) {
+      startLine = owner.startLine
+      endLine = owner.endLine
+    }
     const evidence = source.slice(startLine - 1, endLine).join('\n')
-    if (Buffer.byteLength(evidence) > 1500 || !evidence.trim() || report.callers.length >= 16) return
-    if (report.callers.some(c => c.change === change && c.path === file.path && c.side === side && c.callLine === call.line)) return
+    if (Buffer.byteLength(evidence) > 1500 || !evidence.trim()) return
     report.callers.push({ change, path: file.path, side, startLine, endLine, callLine: call.line, evidence,
-      blobSha: file.sha, commitSha: side === 'LEFT' ? base.sha : head.sha, origin })
+      blobSha: file.sha, commitSha: side === 'LEFT' ? base.sha : head.sha, origin, ...(via && { via }) })
+    return true
   }
+
+  const bridges: { change: number, owner: number, target: number, callLine: number }[] = []
   for (const pair of pairs.slice(0, 50)) {
     const change = report.changes.length
     report.changes.push({ kind: pair.kind, before: ref(base, pair.before), after: ref(head, pair.after) })
     if (report.callers.length >= 16) continue
     const direct = pair.after ? newCalls.get(pair.after.target) ?? [] : []
-    for (const c of direct.slice(0, 2)) excerpt(newFiles.get(c.path)!, c, change, 'RIGHT', 'resolved')
+    for (const c of direct.slice(0, 2)) {
+      const included = excerpt(newFiles.get(c.path)!, c, change, 'RIGHT', 'resolved', head.graph)
+      if (included && depth === 2 && c.owner !== undefined && c.owner !== c.target)
+        bridges.push({ change, owner: c.owner, target: c.target, callLine: c.line })
+    }
     const historical = pair.before ? oldCalls.get(pair.before.target) ?? [] : []
     for (const c of historical.slice(0, 2)) {
       const old = oldFiles.get(c.path)!
       const current = newFiles.get(mapped(c.path))
-      if (current?.sha === old.sha) excerpt(current, c, change, 'RIGHT', 'unchanged_blob')
-      excerpt(old, c, change, 'LEFT', 'resolved')
+      if (current?.sha === old.sha) excerpt(current, c, change, 'RIGHT', 'unchanged_blob', base.graph)
+      excerpt(old, c, change, 'LEFT', 'resolved', base.graph)
+    }
+  }
+  // Give direct evidence across all changes first claim on the shared excerpt budget.
+  for (const bridge of bridges) {
+    if (report.callers.length >= 16) break
+    const owner = head.graph.symbols[bridge.owner]!
+    const via = { path: owner.path, name: owner.name, callLine: bridge.callLine }
+    for (const call of (newCalls.get(bridge.owner) ?? []).slice(0, 2)) {
+      if (call.owner === bridge.owner || call.owner === bridge.target) continue
+      excerpt(newFiles.get(call.path)!, call, bridge.change, 'RIGHT', 'resolved', head.graph, via)
     }
   }
   return report

@@ -429,3 +429,39 @@ it('passes caller evidence from two revisions through validation, storage and pu
   expect(report.comments[0]?.body).toContain('consumer.ts @ ' + job.headSha.slice(0, 12))
   expect(() => buildReport('f'.repeat(40), analysis, diffText, stored.comparison)).toThrow('pr_diff_location_changed')
 })
+
+it('retains the call chain from the compiler through both model requests and the published evidence', async () => {
+  await send('pull_request', pr(119))
+  const job = (await dueReviews(db)).find(j => j.installationId === '119')!
+  const mergeBase = 'e'.repeat(40)
+  const old = 'export function lookup() { return { name: "sample" } }'
+  const next = 'export function lookup() { return null }'
+  const outerCall = 'export const name = forward().name'
+  const diffText = ['diff --git a/lib.ts b/lib.ts', '--- a/lib.ts', '+++ b/lib.ts', '@@ -1 +1 @@', '-' + old, '+' + next].join('\n')
+  const index = indexRevision(db, async (_job, _include, sha = job.headSha) =>
+    Object.entries({ 'lib.ts': sha === mergeBase ? old : next,
+      'consumer.ts': "import {lookup} from './lib'\nexport function forward() { return lookup() }",
+      'view.ts': "import {forward} from './consumer'\n" + outerCall,
+    }).map(([path, text]) => ({ path, text, sha: createHash('sha1').update('blob ' + Buffer.byteLength(text) + '\0' + text).digest('hex') })),
+  [], async () => mergeBase)
+  const finding = { path: 'lib.ts', side: 'RIGHT', startLine: 1, endLine: 1, evidence: next, title: 'View reads name on null',
+    description: 'forward passes through the null value.', severity: 'HIGH', confidence: 0.8, suggestedFix: 'Handle the missing value.',
+    related: [{ path: 'view.ts', side: 'RIGHT', startLine: 2, endLine: 2, evidence: outerCall }] }
+  const generate = vi.fn().mockResolvedValueOnce({ value: { findings: [finding] }, model: 'fixture', inputTokens: 100, outputTokens: 60 })
+    .mockResolvedValueOnce({ value: { verdicts: [{ index: 0, decision: 'SUPPORTED', changedLine: 1, quote: next,
+      rationale: 'The wrapper returns the lookup result unchanged and the view dereferences it.' }] }, model: 'fixture', inputTokens: 100, outputTokens: 20 })
+  await processReview(db, job, async () => ({ ...fetched, diffText }),
+    (diff, reserve, active, report) => analyzeDiff(diff, { name: 'fixture', generate },
+      { contextBytes: 24000, outputTokens: 2048, excludedPaths: [] }, reserve, active, report), true, index)
+  expect(generate).toHaveBeenCalledTimes(2)
+  for (const [request] of generate.mock.calls) expect(JSON.parse(request.input).callers).toEqual(expect.arrayContaining([
+    expect.objectContaining({ path: 'view.ts', commitSha: job.headSha, via: { path: 'consumer.ts', name: 'forward', callLine: 2 } }),
+  ]))
+  const stored = await db.reviewIndex.findUniqueOrThrow({ where: { reviewId: job.reviewId } })
+  const edge = await db.callSite.findFirstOrThrow({ where: { snapshotId: stored.snapshotId!, path: 'consumer.ts' }, include: { caller: true, symbol: true } })
+  expect(edge).toMatchObject({ caller: { name: 'forward' }, symbol: { name: 'lookup' } })
+  const analysis = await db.bugAnalysis.findUniqueOrThrow({ where: { reviewId: job.reviewId }, include: { findings: true } })
+  expect(analysis.validationPrompt).toBe('bug-validation-call-chain-v1')
+  const { buildReport } = await import('../../apps/worker/src/publication.js')
+  expect(buildReport(job.headSha, analysis, diffText, stored.comparison).comments[0]?.body).toContain(outerCall)
+})

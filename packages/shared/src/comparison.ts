@@ -10,6 +10,7 @@ export const exportChange = z.object({
 })
 const excerpt = location.extend({
   commitSha, blobSha: commitSha, callLine: z.int().positive(), change: z.int().nonnegative(),
+  via: z.object({ path: z.string(), name: z.string(), callLine: z.int().positive() }).optional(),
   origin: z.enum(['resolved', 'unchanged_blob']),
 })
 export const comparisonSchema = z.object({
@@ -21,12 +22,19 @@ export type CallerExcerpt = z.infer<typeof excerpt>
 export type Comparison = z.infer<typeof comparisonSchema>
 export type CallerContext = Omit<CallerExcerpt, 'change'> & { change: ExportChange }
 
+export function hasDirectLink(caller: CallerContext, included: CallerContext[]) {
+  const via = caller.via
+  return !via || included.some(c => !c.via && c.origin === 'resolved' && c.change === caller.change &&
+    c.path === via.path && c.callLine === via.callLine && c.commitSha === caller.commitSha && c.side === caller.side)
+}
+
 export function callerContext(report: Comparison): CallerContext[] {
-  return report.callers.flatMap(({ change, ...caller }) => {
+  const callers = report.callers.flatMap(({ change, ...caller }) => {
     const target = report.changes[change]
     if (!target || caller.commitSha !== (caller.side === 'LEFT' ? report.mergeBaseSha : report.headSha)) return []
     return [{ ...caller, change: target }]
   })
+  return callers.filter(c => hasDirectLink(c, callers))
 }
 
 export function pertainsTo(caller: CallerContext, anchor: Pick<Location, 'path' | 'side'> & Partial<Pick<Location, 'startLine' | 'endLine'>>) {

@@ -52,3 +52,39 @@ it('recognizes removal of a runtime export when a barrel changes to an explicit 
     { kind: 'removed', before: { path: 'users.ts', name: 'lookup' }, after: null },
   ])
 })
+
+it('reports a runtime removal at the star export and retains the unchanged consumer', () => {
+  const sources = { 'lib.ts': original, 'users.ts': "export * from './lib'", 'profile.ts': using }
+  const before = revision('a', sources)
+  const after = revision('b', { ...sources, 'users.ts': "export type * from './lib'" })
+  const report = compareExports(before, after, patch, new Set())
+  expect(report.changes).toMatchObject([{ kind: 'removed', before: { path: 'users.ts', exportLines: [1, 1] } }])
+  expect(report.callers).toContainEqual(expect.objectContaining({ path: 'profile.ts', side: 'RIGHT', origin: 'unchanged_blob' }))
+})
+
+it('retrieves the enclosing function and one further caller on the head, after direct evidence', () => {
+  const wrapper = ['export function wrap() {', '  const prefix = "id:"', '  const n = lookup()', '  const id = String(n)',
+    '  return prefix + id', '}'].join('\n')
+  const files = { 'users.ts': original, 'wrap.ts': "import { lookup } from './users'\n" + wrapper,
+    'view.ts': "import { wrap } from './wrap'\nexport function render() { return wrap().trim() }",
+    'main.ts': "import { render } from './view'\nrender()" }
+  const before = revision('a', files), after = revision('b', { ...files, 'users.ts': original.replace('1', 'null') })
+  const baseline = compareExports(before, after, patch, new Set(), 1)
+  const report = compareExports(before, after, patch, new Set())
+  expect(baseline.callers.map(c => c.path)).toEqual(['wrap.ts', 'wrap.ts'])
+  expect(report.callers.map(c => c.path)).toEqual(['wrap.ts', 'wrap.ts', 'view.ts'])
+  expect(report.callers[0]).toMatchObject({ evidence: wrapper, startLine: 2, endLine: 7, callLine: 4 })
+  expect(report.callers[2]).toMatchObject({ side: 'RIGHT', commitSha: after.sha, via: { name: 'wrap', path: 'wrap.ts', callLine: 4 } })
+  expect(callerContext({ ...report, callers: report.callers.slice(1) }).some(c => c.via)).toBe(false)
+})
+
+it('stops at recursion, nested callbacks and unindexed functions', () => {
+  const files = { 'users.ts': original, 'caller.ts': "import {lookup} from './users'\n" +
+    'export function wrap() { return () => lookup() }\nexport function again() { return again() }',
+    'main.ts': "import {wrap} from './caller'\nwrap()" }
+  const before = revision('a', files), after = revision('b', { ...files, 'users.ts': original.replace('1', 'null') })
+  const report = compareExports(before, after, patch, new Set())
+  expect(report.callers.map(c => c.path)).toEqual(['caller.ts', 'caller.ts'])
+  const recursive = compareExports(before, after, patch, new Set(after.graph.symbols.map(s => s.ordinal)))
+  expect(recursive.callers.some(c => c.via?.name === 'again')).toBe(false)
+})

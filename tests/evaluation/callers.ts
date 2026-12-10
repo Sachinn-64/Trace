@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { openAI } from '../../packages/ai/src/index.js'
 import { indexSymbols } from '../../packages/code-intelligence/src/index.js'
@@ -11,11 +12,11 @@ const newExport = 'export function find() { return 1 }'
 const oldCaller = "import {lookup} from './lib.js'\nexport const value = lookup()"
 const fixedCaller = oldCaller.replaceAll('lookup', 'find')
 
-function snapshot(lib: string, caller: string) {
-  const files = [{ path: 'lib.js', text: lib }, { path: 'consumer.js', text: caller }].map(file => ({
+function snapshot(lib: string, caller: string, other: { path: string, text: string }[] = []) {
+  const files = [{ path: 'lib.js', text: lib }, { path: 'consumer.js', text: caller }, ...other].map(file => ({
     ...file, sha: createHash('sha1').update('blob ' + Buffer.byteLength(file.text) + '\0' + file.text).digest('hex'),
   }))
-  // Synthetic fixture revision IDs, derived solely from the two source files.
+  // Synthetic fixture revision IDs, derived solely from the supplied source files.
   return { files, graph: indexSymbols(files), sha: createHash('sha1').update(JSON.stringify(files)).digest('hex') }
 }
 function patch(path: string, old: string, next: string) {
@@ -48,5 +49,28 @@ for (const repaired of [false, true]) {
     // Keep the expected outcome out of both model requests. Print the claims for manual adjudication.
     process.stdout.write(JSON.stringify({ case: caseName, mode, expectedImportFailure: !repaired,
       latencyMs: Math.round(performance.now() - start), result }) + '\n')
+  }
+}
+
+// Compare retrieval itself on identical revisions. No model is needed to check
+// whether the review contains the downstream dereference (or its guard).
+for (const guarded of [false, true]) {
+  const view = { path: 'view.js', text: "import {forward} from './consumer.js'\n" +
+    (guarded ? 'export const name = forward()?.name' : 'export const name = forward().name') }
+  const wrapper = "import {lookup} from './lib.js'\nexport function forward() { return lookup() }"
+  const original = 'export function lookup() { return { name: "sample" } }'
+  const modified = 'export function lookup() { return null }'
+  const before = snapshot(original, wrapper, [view]), after = snapshot(modified, wrapper, [view])
+  const changes = parseDiff(patch('lib.js', original, modified))
+  for (const depth of [1, 2] as const) {
+    const report = compareExports(before, after, changes, new Set(), depth)
+    const downstream = report.callers.find(c => c.side === 'RIGHT' && c.path === view.path)
+    assert.equal(Boolean(downstream), depth === 2)
+    if (downstream) {
+      assert.equal(downstream.evidence, view.text)
+      assert.equal(downstream.via?.name, 'forward')
+    }
+    process.stdout.write(JSON.stringify({ case: guarded ? 'guarded downstream read' : 'unguarded downstream read',
+      depth, retrievedDownstream: Boolean(downstream), excerpts: report.callers.length }) + '\n')
   }
 }

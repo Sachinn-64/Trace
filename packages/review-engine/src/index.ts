@@ -3,7 +3,7 @@ import type { StructuredProvider, StructuredRequest } from '@trace/ai'
 import { InvalidDiff, parseDiff, reviewable, type Hunk } from '@trace/diff-engine'
 import { candidates, type Analysis, type Candidate, type Location } from '@trace/shared/analysis'
 
-import { callerContext, matchingCaller, pertainsTo, type CallerContext, type Comparison } from '@trace/shared/comparison'
+import { callerContext, hasDirectLink, matchingCaller, pertainsTo, type CallerContext, type Comparison } from '@trace/shared/comparison'
 import { validateClaims } from './validate.js'
 export { changedAnchor } from './validate.js'
 export { parseDiff } from '@trace/diff-engine'
@@ -93,15 +93,18 @@ export async function analyzeDiff(diff: string | undefined, provider: Structured
     for (const c of callerContext(comparison)) {
       if (!contexts.some(h => (h.oldPath && pertainsTo(c, { path: h.oldPath, side: 'LEFT' })) ||
         (h.newPath && pertainsTo(c, { path: h.newPath, side: 'RIGHT' })))) continue
+      if (!hasDirectLink(c, callers)) continue
       const next = '{"hunks":' + hunks + ',"callers":' + JSON.stringify([...callers, c]) + '}'
       if (Buffer.byteLength(next) <= limits.contextBytes) { callers.push(c); input = next }
     }
   }
-  const callerInstructions = [
+  let callerInstructions = [
     'The primary location must be a changed line in a hunk. For cross-file claims cite the caller as related evidence, including its callLine.',
     'LEFT caller excerpts are historical. A current caller regression requires RIGHT-side evidence. Check for caller fixes in the hunks.',
     'Resolved means a direct call to the underlying declaration. An unchanged_blob proves identical caller text only. Check the import route before inferring a broken call.',
   ].join(' ')
+  const indirect = callers.some(c => c.via)
+  if (indirect) callerInstructions += ' A caller with via calls the intermediate function. Follow both call sites and verify that the changed behavior propagates.'
   const request: StructuredRequest = {
     instructions: callers.length ? instructions.replace('Only cite locations from the supplied hunks.', callerInstructions) : instructions,
     input, schema, maxOutputTokens: validationLease ? Math.max(1, Math.floor(limits.outputTokens * 0.65)) : limits.outputTokens,
@@ -128,7 +131,7 @@ export async function analyzeDiff(diff: string | undefined, provider: Structured
   const estimatedCostUsd = limits.pricing
     ? (reply.inputTokens * limits.pricing.input + reply.outputTokens * limits.pricing.output) / 1e6 : null
   const analysis: Analysis = {
-    provider: provider.name, model: reply.model, promptVersion: callers.length ? 'bug-callers-v1' : promptVersion,
+    provider: provider.name, model: reply.model, promptVersion: indirect ? 'bug-call-chain-v1' : callers.length ? 'bug-callers-v1' : promptVersion,
     ...(comparison && { callerExcerpts: callers.length }), inputTokens: reply.inputTokens, outputTokens: reply.outputTokens,
     includedHunks: contexts.length, omittedHunks, excludedFiles, rejectedCount: parsed.data.findings.length - findings.length,
     rejected, estimatedCostUsd, findings,

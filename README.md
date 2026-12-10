@@ -30,7 +30,7 @@ pnpm db:migrate
 pnpm dev
 ```
 
-Open the [status page](http://127.0.0.1:3000). Run `pnpm job:smoke` in another terminal to check the worker.
+Open the [status page](http://127.0.0.1:3000). Run `pnpm job:smoke` to check the worker or `pnpm eval:callers` to see which downstream code a review can retrieve offline.
 
 </details>
 
