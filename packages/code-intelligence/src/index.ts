@@ -1,4 +1,5 @@
 import ts from 'typescript'
+import { runtimeExports } from './runtime-export.js'
 import { createHash } from 'node:crypto'
 import { snapshotLimits, type SourceBlob, type CompiledGraph } from '@trace/shared/snapshot'
 
@@ -27,6 +28,8 @@ export function indexSymbols(files: SourceBlob[], compare = true): CompiledGraph
   if (program.getSyntacticDiagnostics().length) throw new Error('index_syntax_error')
   const checker = program.getTypeChecker()
   const graph: CompiledGraph = { files: files.map(({ path, sha }) => ({ path, sha })), symbols: [], calls: [], exports: [] }
+  const runtimeDeclaration = runtimeExports(checker)
+  const owners = new Map<ts.Node, number>()
   const fingerprints: string[] = []
   const targets = new Map<ts.Symbol, number>()
   for (const source of program.getSourceFiles()) {
@@ -35,13 +38,14 @@ export function indexSymbols(files: SourceBlob[], compare = true): CompiledGraph
     for (const exp of checker.getExportsOfModule(mod)) {
       const symbol = unalias(exp, checker)
       const addExport = (target: number) => {
-        if (!compare || exp.declarations?.some(ts.isTypeOnlyExportDeclaration)) return
+        if (!compare) return
+        const decl = runtimeDeclaration(mod, exp.getName())
+        if (!decl) return
         if (exp.getName().includes('\0') || Buffer.byteLength(exp.getName()) > 1024) throw new Error('index_graph_limit')
         if (graph.exports.length >= snapshotLimits.graphRows) throw new Error('index_graph_limit')
-        const decl = exp.declarations?.find(d => d.getSourceFile() === source)
         graph.exports.push({ path: source.fileName.slice(1), name: exp.getName(), target, fingerprint: fingerprints[target]!,
-          exportLines: decl ? [source.getLineAndCharacterOfPosition(decl.getStart(source)).line + 1,
-            source.getLineAndCharacterOfPosition(decl.end - 1).line + 1] : null })
+          exportLines: [source.getLineAndCharacterOfPosition(decl.getStart(source)).line + 1,
+            source.getLineAndCharacterOfPosition(decl.end - 1).line + 1] })
       }
       const existing = targets.get(symbol)
       if (existing !== undefined) { addExport(existing); continue }
@@ -59,6 +63,7 @@ export function indexSymbols(files: SourceBlob[], compare = true): CompiledGraph
         fingerprints.push(createHash('sha256').update(text).digest('hex'))
         addExport(ordinal)
       }
+      owners.set(value ?? decl, ordinal)
       targets.set(symbol, ordinal)
       graph.symbols.push({ ordinal, name: symbol.getName(), path: file.fileName.slice(1),
         startLine: file.getLineAndCharacterOfPosition(first.getStart(file)).line + 1,
@@ -67,18 +72,19 @@ export function indexSymbols(files: SourceBlob[], compare = true): CompiledGraph
     }
   }
   for (const source of program.getSourceFiles()) {
-    function visit(node: ts.Node) {
+    function visit(node: ts.Node, owner?: number) {
+      if (ts.isFunctionLike(node) || ts.isClassLike(node)) owner = owners.get(node)
       if (ts.isCallExpression(node)) {
         const callee = ts.isPropertyAccessExpression(node.expression) ? node.expression.name : node.expression
         const symbol = checker.getSymbolAtLocation(callee)
         const target = symbol && targets.get(unalias(symbol, checker))
         if (target !== undefined) {
           const { line, character } = source.getLineAndCharacterOfPosition(callee.getStart(source))
-          graph.calls.push({ target, path: source.fileName.slice(1), line: line + 1, column: character + 1 })
+          graph.calls.push({ target, ...(owner !== undefined && { owner }), path: source.fileName.slice(1), line: line + 1, column: character + 1 })
           if (graph.calls.length + targets.size > snapshotLimits.graphRows) throw new Error('index_graph_limit')
         }
       }
-      ts.forEachChild(node, visit)
+      ts.forEachChild(node, child => visit(child, owner))
     }
     visit(source)
   }

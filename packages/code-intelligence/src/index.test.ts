@@ -9,7 +9,7 @@ it('resolves an aliased caller of the changed export to its location in the head
   const graph = indexSymbols(files)
   const target = graph.symbols.find(s => s.name === 'findUser')!
   expect(target).toMatchObject({ path: 'users.ts', startLine: 1, endLine: 4 })
-  expect(graph.calls).toEqual([{ path: 'profile.ts', line: 4, column: 10, target: target.ordinal }])
+  expect(graph.calls).toEqual([{ path: 'profile.ts', line: 4, column: 10, target: target.ordinal, owner: graph.symbols.find(s => s.name === 'displayName')!.ordinal }])
 })
 it('follows local re-exports into namespaces and distinguishes shadowed and unresolved callees', () => {
   const graph = indexSymbols([source('user.js', 'export const load = () => 1'),
@@ -27,4 +27,16 @@ it('indexes a default arrow function imported under a local name', () => {
     source('caller.ts', "import run from './lib'; run()")])
   expect(graph.symbols).toMatchObject([{ path: 'lib.ts', name: 'default' }])
   expect(graph.calls).toMatchObject([{ path: 'caller.ts', target: 0 }])
+})
+
+it('follows runtime paths through cyclic barrels and drops type-only star and named paths', () => {
+  const graph = indexSymbols([
+    source('lib.ts', 'export function read() {}'),
+    source('types.ts', "export type * from './lib'"),
+    source('alias.ts', "export { read as get } from './types'"),
+    source('front.ts', "export * from './loop'\nexport type * from './lib'"),
+    source('loop.ts', "export * from './front'\nexport * from './lib'"),
+  ])
+  expect(graph.exports.map(e => e.path).sort()).toEqual(['front.ts', 'lib.ts', 'loop.ts'])
+  expect(graph.exports.find(e => e.path === 'front.ts')?.exportLines).toEqual([1, 1])
 })

@@ -107,9 +107,9 @@ Replace the three arguments with values from the same row. The command prints th
 
 ### Compare the merge base and head
 
-Set `REPOSITORY_INDEX=compare`, apply migrations and restart the workers to analyze new revisions. `review:callers` then includes public export changes, both commit SHAs and source excerpts from affected callers. With AI review enabled, this setting allows the worker to send selected caller code from outside the PR diff to the configured model. `BugAnalysis.callerExcerpts` records how many excerpts fit the generation request.
+Set `REPOSITORY_INDEX=compare`, apply migrations and restart the workers to analyze new revisions. `review:callers` then includes public export changes, both commit SHAs and source excerpts from affected callers. With AI review enabled, this setting allows the worker to send selected caller code from outside the PR diff to the configured model. A downstream excerpt with a `via` field identifies the intermediate function and the line where it calls the changed export. `BugAnalysis.callerExcerpts` records how many excerpts fit the generation request.
 
-Run `pnpm eval:callers` to inspect two local fixtures. Both rename an export. Only one updates the consumer. With a configured OpenAI reviewer, `pnpm eval:callers --live` runs both fixtures through diff-only and caller-aware review and prints findings, validation, latency and token usage. This sends fixture source to the provider and can make up to eight paid requests. Compare the findings against the expected import failure in each case.
+Run `pnpm eval:callers` for the offline fixtures. The rename cases show a broken and a repaired import. The two-hop cases compare direct-only retrieval with retrieval through a wrapper and check for the exact downstream read in both its guarded and unguarded forms. With a configured OpenAI reviewer, `pnpm eval:callers --live` runs the two rename fixtures through diff-only and caller-aware review and prints findings, validation, latency and token usage. This sends fixture source to the provider and can make up to eight paid requests. Compare the findings against the expected import failure in each case.
 
 ## Code map
 

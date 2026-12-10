@@ -208,7 +208,8 @@ model CodeSymbol {
   startLine  Int
   endLine    Int
   file       RepositoryFile  @relation(fields: [snapshotId, path], references: [snapshotId, path], onDelete: Cascade)
-  calls      CallSite[]
+  calls      CallSite[]       @relation("CalledSymbol")
+  outgoing   CallSite[]       @relation("CallingSymbol")
   changedIn  ChangedSymbol[]
 
   @@id([snapshotId, ordinal])
@@ -220,8 +221,11 @@ model CallSite {
   line       Int
   column     Int
   target     Int
+  owner      Int?
   file       RepositoryFile @relation(fields: [snapshotId, path], references: [snapshotId, path], onDelete: Cascade)
-  symbol     CodeSymbol     @relation(fields: [snapshotId, target], references: [snapshotId, ordinal], onDelete: Cascade)
+  symbol     CodeSymbol     @relation("CalledSymbol", fields: [snapshotId, target], references: [snapshotId, ordinal], onDelete: Cascade)
+
+  caller     CodeSymbol?    @relation("CallingSymbol", fields: [snapshotId, owner], references: [snapshotId, ordinal], onDelete: Cascade)
 
   @@id([snapshotId, path, line, column, target])
   @@index([snapshotId, target])

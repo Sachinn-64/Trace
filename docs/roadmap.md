@@ -22,7 +22,9 @@ The first milestone indexes a bounded head snapshot, resolves exported functions
 
 Compare mode now tracks callable public exports on both sides of a PR and supplies verified caller excerpts to generation and validation. The fixture evaluation pairs a broken consumer with a repaired one and supports an optional live comparison. Model-quality improvement remains unmeasured.
 
-Next, extend retrieval beyond direct calls with bounded dependency traversal and semantic chunks. Evaluate those results against the direct-caller baseline before introducing embeddings and hybrid ranking.
+Compare mode now follows calls through one exported intermediate function and retrieves the enclosing function when it fits the context budget. In the two offline wrapper fixtures, direct-only retrieval stopped at the wrapper. Two-hop retrieval returned the exact downstream line in both the guarded and unguarded cases. These checks measure retrieval only.
+
+Next, persist reusable function chunks keyed by content and index version, and add commit-scoped lexical retrieval. Evaluate ranking against the direct and two-hop fixtures before adding vector search.
 
 ## Later milestones
 
